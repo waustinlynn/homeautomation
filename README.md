@@ -55,6 +55,38 @@ The installer:
 
 *(If your Pi has `ufw` enabled, allow port 80 on your local subnet: `sudo ufw allow from 192.168.0.0/16 to any port 80 proto tcp`.)*
 
+## Configuration & Secrets (Raspberry Pi)
+
+Store API credentials and other environment variables in a root-only `.env` file on the Pi at `/opt/homeautomation/.env`. Compose loads it automatically if present (`required: false`), keeps it out of GitHub (`.env` is in `.gitignore`), and preserves it across image updates and `install-pi.sh` re-runs.
+
+```bash
+sudo install -m 600 /dev/null /opt/homeautomation/.env
+sudo nano /opt/homeautomation/.env
+```
+
+Use plain `KEY=VALUE` lines (no `export` keyword, and avoid quotes unless a value contains spaces or special characters):
+
+```env
+SPOTIFY_CLIENT_ID=...
+SPOTIFY_CLIENT_SECRET=...
+# Optional comma-separated Sonos speaker IPs if UDP multicast discovery is blocked:
+# SONOS_SPEAKER_IPS=192.168.1.50
+```
+
+Apply changes immediately (or wait up to 60 seconds for `homeautomation-update.timer`):
+
+```bash
+sudo docker compose -f /opt/homeautomation/docker-compose.yml up -d
+```
+
+## Sonos Control
+
+The server discovers Sonos speakers directly on your LAN via SSDP multicast (`network_mode: host` on the Pi) and `ZoneGroupTopology` on port `1400`—no cloud API or extra dependencies required:
+
+- **Stations:** Populated from your **Sonos Favorites** (`FV:2`) and **My Radio Stations** (`R:0/0`) saved in the Sonos app.
+- **Speaker & Group Control:** Select any speaker or group as the playback target, trigger stations, control play/pause/stop and per-speaker volume, and group or ungroup rooms.
+- **Multicast Fallback:** If UDP multicast (`239.255.255.250:1900`) is blocked across subnets/VLANs, set `SONOS_SPEAKER_IPS=192.168.1.50` (one or more comma-separated speaker IPs) in `/opt/homeautomation/.env` or your local environment.
+
 ## Accessing on Your Home Network
 
 From any device on your home Wi-Fi/LAN, open:

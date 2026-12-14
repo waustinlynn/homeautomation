@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-//go:embed web/index.html
+//go:embed web/*
 var webFS embed.FS
 
 var indexTmpl = template.Must(template.ParseFS(webFS, "web/index.html"))
@@ -48,7 +48,7 @@ func (r *statusRecorder) WriteHeader(code int) {
 }
 
 // NewHandler builds the HTTP handler with routes and lightweight request logging.
-func NewHandler(info BuildInfo, logger *slog.Logger) http.Handler {
+func NewHandler(info BuildInfo, sonosSvc SonosService, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -71,6 +71,9 @@ func NewHandler(info BuildInfo, logger *slog.Logger) http.Handler {
 		_, _ = buf.WriteTo(w)
 	})
 
+	mux.HandleFunc("GET /static/style.css", serveStaticFile("web/style.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /static/app.js", serveStaticFile("web/app.js", "application/javascript; charset=utf-8"))
+
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		resp := healthResponse{
 			Status:        "ok",
@@ -88,6 +91,8 @@ func NewHandler(info BuildInfo, logger *slog.Logger) http.Handler {
 		_, _ = buf.WriteTo(w)
 	})
 
+	registerSonosRoutes(mux, sonosSvc, logger)
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -102,11 +107,24 @@ func NewHandler(info BuildInfo, logger *slog.Logger) http.Handler {
 	})
 }
 
+func serveStaticFile(fsPath, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		data, err := webFS.ReadFile(fsPath)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(data)
+	}
+}
+
 // NewServer constructs an *http.Server configured with defensive timeouts for LAN serving.
-func NewServer(addr string, info BuildInfo, logger *slog.Logger) *http.Server {
+func NewServer(addr string, info BuildInfo, sonosSvc SonosService, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           NewHandler(info, logger),
+		Handler:           NewHandler(info, sonosSvc, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,

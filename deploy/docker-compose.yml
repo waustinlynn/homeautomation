@@ -6,6 +6,9 @@ services:
     network_mode: host
     environment:
       - PORT=80
+    env_file:
+      - path: .env
+        required: false
     read_only: true
     cap_drop:
       - ALL

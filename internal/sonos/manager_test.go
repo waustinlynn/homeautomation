@@ -1,0 +1,462 @@
+package sonos
+
+import (
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type fakeSpeakerState struct {
+	id         string
+	name       string
+	addr       string
+	coordID    string
+	groupID    string
+	volume     int
+	playState  string
+	currentURI string
+	currentMD  string
+	queue      []string
+	actions    []string
+}
+
+type fakeSonosLAN struct {
+	mu       sync.Mutex
+	speakers map[string]*fakeSpeakerState
+	servers  []*httptest.Server
+
+	failRadioBrowse bool
+	favItems        []fakeBrowseItem
+	radioItems      []fakeBrowseItem
+}
+
+type fakeBrowseItem struct {
+	id    string
+	title string
+	uri   string
+	typ   string
+	resMD string
+	art   string
+}
+
+func newFakeSonosLAN(t *testing.T) *fakeSonosLAN {
+	t.Helper()
+	lan := &fakeSonosLAN{
+		speakers: make(map[string]*fakeSpeakerState),
+		favItems: []fakeBrowseItem{
+			{
+				id:    "FV:2/1",
+				title: "KEXP 90.3 FM",
+				uri:   "x-sonosapi-stream:s32830?sid=254&flags=8224",
+				typ:   "instantPlay",
+				resMD: `<DIDL-Lite><item id="R:0/0/1"><dc:title>KEXP 90.3 FM</dc:title></item></DIDL-Lite>`,
+				art:   "/getaa?u=kexp",
+			},
+			{
+				id:    "FV:2/2",
+				title: "Chill Playlist",
+				uri:   "x-rincon-cpcontainer:1006206cplaylist",
+				typ:   "container",
+				resMD: `<DIDL-Lite><container id="1006206cplaylist"><dc:title>Chill Playlist</dc:title></container></DIDL-Lite>`,
+			},
+		},
+		radioItems: []fakeBrowseItem{
+			{
+				id:    "R:0/0/1",
+				title: "KEXP Duplicate",
+				uri:   "x-sonosapi-stream:s32830?sid=254&flags=8224",
+			},
+			{
+				id:    "R:0/0/2",
+				title: "BBC Radio 6",
+				uri:   "x-sonosapi-stream:s44491?sid=254&flags=8224",
+			},
+		},
+	}
+
+	specs := []struct {
+		id      string
+		name    string
+		coordID string
+		groupID string
+		volume  int
+		state   string
+	}{
+		{"RINCON_LIVING01400", "Living Room", "RINCON_LIVING01400", "RINCON_LIVING01400:1", 30, "PLAYING"},
+		{"RINCON_KITCHEN01400", "Kitchen", "RINCON_LIVING01400", "RINCON_LIVING01400:1", 20, "PLAYING"},
+		{"RINCON_OFFICE01400", "Office", "RINCON_OFFICE01400", "RINCON_OFFICE01400:2", 45, "STOPPED"},
+	}
+
+	for _, sp := range specs {
+		id := sp.id
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			lan.handleSOAP(id, w, r)
+		}))
+		t.Cleanup(srv.Close)
+		lan.servers = append(lan.servers, srv)
+		addr := strings.TrimPrefix(srv.URL, "http://")
+		lan.speakers[id] = &fakeSpeakerState{
+			id:        sp.id,
+			name:      sp.name,
+			addr:      addr,
+			coordID:   sp.coordID,
+			groupID:   sp.groupID,
+			volume:    sp.volume,
+			playState: sp.state,
+		}
+	}
+
+	return lan
+}
+
+func (lan *fakeSonosLAN) addrs() []string {
+	lan.mu.Lock()
+	defer lan.mu.Unlock()
+	var out []string
+	for _, s := range lan.speakers {
+		out = append(out, s.addr)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	soapAction := r.Header.Get("SOAPAction")
+
+	lan.mu.Lock()
+	defer lan.mu.Unlock()
+	sp := lan.speakers[speakerID]
+
+	switch {
+	case strings.Contains(soapAction, "#GetZoneGroupState"):
+		zgs := lan.buildZoneGroupStateXML()
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:ZoneGroupTopology:1", "GetZoneGroupState",
+			"<ZoneGroupState>"+xmlEscape(zgs)+"</ZoneGroupState>")
+
+	case strings.Contains(soapAction, "#Browse"):
+		var env struct {
+			Body struct {
+				Browse struct {
+					ObjectID string `xml:"ObjectID"`
+				} `xml:"Browse"`
+			} `xml:"Body"`
+		}
+		_ = xml.Unmarshal(body, &env)
+		if env.Body.Browse.ObjectID == "R:0/0" && lan.failRadioBrowse {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultstring>UPnPError</faultstring><detail><UPnPError><errorCode>701</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>`)
+			return
+		}
+		var items []fakeBrowseItem
+		if env.Body.Browse.ObjectID == "FV:2" {
+			items = lan.favItems
+		} else if env.Body.Browse.ObjectID == "R:0/0" {
+			items = lan.radioItems
+		}
+		didl := buildDIDLResult(items)
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:ContentDirectory:1", "Browse",
+			fmt.Sprintf("<Result>%s</Result><NumberReturned>%d</NumberReturned><TotalMatches>%d</TotalMatches>",
+				xmlEscape(didl), len(items), len(items)))
+
+	case strings.Contains(soapAction, "#SetAVTransportURI"):
+		var env struct {
+			Body struct {
+				Req struct {
+					URI  string `xml:"CurrentURI"`
+					Meta string `xml:"CurrentURIMetaData"`
+				} `xml:"SetAVTransportURI"`
+			} `xml:"Body"`
+		}
+		_ = xml.Unmarshal(body, &env)
+		sp.actions = append(sp.actions, "SetAVTransportURI:"+env.Body.Req.URI)
+		sp.currentURI = env.Body.Req.URI
+		sp.currentMD = env.Body.Req.Meta
+		if strings.HasPrefix(env.Body.Req.URI, "x-rincon:") {
+			targetCoord := strings.TrimPrefix(env.Body.Req.URI, "x-rincon:")
+			sp.coordID = targetCoord
+			if coord, ok := lan.speakers[targetCoord]; ok {
+				sp.groupID = coord.groupID
+			}
+		}
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "SetAVTransportURI", "")
+
+	case strings.Contains(soapAction, "#RemoveAllTracksFromQueue"):
+		sp.actions = append(sp.actions, "RemoveAllTracksFromQueue")
+		sp.queue = nil
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "RemoveAllTracksFromQueue", "")
+
+	case strings.Contains(soapAction, "#AddURIToQueue"):
+		var env struct {
+			Body struct {
+				Req struct {
+					URI string `xml:"EnqueuedURI"`
+				} `xml:"AddURIToQueue"`
+			} `xml:"Body"`
+		}
+		_ = xml.Unmarshal(body, &env)
+		sp.actions = append(sp.actions, "AddURIToQueue:"+env.Body.Req.URI)
+		sp.queue = append(sp.queue, env.Body.Req.URI)
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "AddURIToQueue", "")
+
+	case strings.Contains(soapAction, "#Play"):
+		sp.actions = append(sp.actions, "Play")
+		sp.playState = "PLAYING"
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Play", "")
+
+	case strings.Contains(soapAction, "#Pause"):
+		sp.actions = append(sp.actions, "Pause")
+		sp.playState = "PAUSED_PLAYBACK"
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Pause", "")
+
+	case strings.Contains(soapAction, "#Stop"):
+		sp.actions = append(sp.actions, "Stop")
+		sp.playState = "STOPPED"
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Stop", "")
+
+	case strings.Contains(soapAction, "#BecomeCoordinatorOfStandaloneGroup"):
+		sp.actions = append(sp.actions, "BecomeCoordinatorOfStandaloneGroup")
+		sp.coordID = sp.id
+		sp.groupID = sp.id + ":standalone"
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "BecomeCoordinatorOfStandaloneGroup", "")
+
+	case strings.Contains(soapAction, "#GetTransportInfo"):
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "GetTransportInfo",
+			"<CurrentTransportState>"+sp.playState+"</CurrentTransportState>")
+
+	case strings.Contains(soapAction, "#GetMediaInfo"):
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "GetMediaInfo",
+			"<CurrentURI>"+xmlEscape(sp.currentURI)+"</CurrentURI><CurrentURIMetaData>"+xmlEscape(sp.currentMD)+"</CurrentURIMetaData>")
+
+	case strings.Contains(soapAction, "#GetPositionInfo"):
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "GetPositionInfo", "<TrackMetaData></TrackMetaData>")
+
+	case strings.Contains(soapAction, "#GetVolume"):
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:RenderingControl:1", "GetVolume",
+			fmt.Sprintf("<CurrentVolume>%d</CurrentVolume>", sp.volume))
+
+	case strings.Contains(soapAction, "#SetVolume"):
+		var env struct {
+			Body struct {
+				Req struct {
+					Vol int `xml:"DesiredVolume"`
+				} `xml:"SetVolume"`
+			} `xml:"Body"`
+		}
+		_ = xml.Unmarshal(body, &env)
+		sp.volume = env.Body.Req.Vol
+		sp.actions = append(sp.actions, fmt.Sprintf("SetVolume:%d", env.Body.Req.Vol))
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:RenderingControl:1", "SetVolume", "")
+
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+	}
+}
+
+func (lan *fakeSonosLAN) buildZoneGroupStateXML() string {
+	byGroup := make(map[string][]*fakeSpeakerState)
+	for _, sp := range lan.speakers {
+		byGroup[sp.coordID] = append(byGroup[sp.coordID], sp)
+	}
+	var b strings.Builder
+	b.WriteString(`<ZoneGroupState><ZoneGroups>`)
+	for coordID, members := range byGroup {
+		gid := members[0].groupID
+		fmt.Fprintf(&b, `<ZoneGroup Coordinator="%s" ID="%s">`, coordID, gid)
+		for _, m := range members {
+			fmt.Fprintf(&b, `<ZoneGroupMember UUID="%s" Location="http://%s/xml/device_description.xml" ZoneName="%s"/>`,
+				m.id, m.addr, xmlEscape(m.name))
+		}
+		b.WriteString(`</ZoneGroup>`)
+	}
+	b.WriteString(`</ZoneGroups></ZoneGroupState>`)
+	return b.String()
+}
+
+func buildDIDLResult(items []fakeBrowseItem) string {
+	var b strings.Builder
+	b.WriteString(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">`)
+	for _, it := range items {
+		fmt.Fprintf(&b, `<item id="%s" restricted="true"><dc:title>%s</dc:title>`, xmlEscape(it.id), xmlEscape(it.title))
+		if it.art != "" {
+			fmt.Fprintf(&b, `<upnp:albumArtURI>%s</upnp:albumArtURI>`, xmlEscape(it.art))
+		}
+		if it.typ != "" {
+			fmt.Fprintf(&b, `<r:type>%s</r:type>`, xmlEscape(it.typ))
+		}
+		fmt.Fprintf(&b, `<res>%s</res>`, xmlEscape(it.uri))
+		if it.resMD != "" {
+			fmt.Fprintf(&b, `<r:resMD>%s</r:resMD>`, xmlEscape(it.resMD))
+		}
+		b.WriteString(`</item>`)
+	}
+	b.WriteString(`</DIDL-Lite>`)
+	return b.String()
+}
+
+func writeSOAPResp(w http.ResponseWriter, urn, action, inner string) {
+	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+	_, _ = fmt.Fprintf(w, `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:%sResponse xmlns:u="%s">%s</u:%sResponse></s:Body></s:Envelope>`,
+		action, urn, inner, action)
+}
+
+func newTestManager(lan *fakeSonosLAN) *Manager {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return NewManager(Config{
+		DiscoverFunc: func(ctx context.Context) ([]string, error) {
+			return lan.addrs(), nil
+		},
+		SettleDelay: -1,
+		Logger:      logger,
+	})
+}
+
+func TestManager_StateStationsAndPlayback(t *testing.T) {
+	lan := newFakeSonosLAN(t)
+	mgr := newTestManager(lan)
+	ctx := context.Background()
+
+	state, err := mgr.GetState(ctx, false)
+	if err != nil {
+		t.Fatalf("GetState failed: %v", err)
+	}
+	if len(state.Speakers) != 3 || len(state.Groups) != 2 {
+		t.Fatalf("expected 3 speakers and 2 groups, got %d speakers and %d groups", len(state.Speakers), len(state.Groups))
+	}
+
+	stations, err := mgr.ListStations(ctx, false)
+	if err != nil {
+		t.Fatalf("ListStations failed: %v", err)
+	}
+	// 2 favorites + 2 radios with 1 duplicate URI => 3 stations.
+	if len(stations) != 3 {
+		t.Fatalf("expected 3 deduplicated stations, got %d: %+v", len(stations), stations)
+	}
+
+	// Play direct stream by passing a grouped slave speaker ID (Kitchen); must route to coordinator (Living Room).
+	if err := mgr.PlayStation(ctx, "RINCON_KITCHEN01400", "FV:2/1"); err != nil {
+		t.Fatalf("PlayStation stream failed: %v", err)
+	}
+	lan.mu.Lock()
+	livingActions := slices.Clone(lan.speakers["RINCON_LIVING01400"].actions)
+	kitchenActions := slices.Clone(lan.speakers["RINCON_KITCHEN01400"].actions)
+	lan.mu.Unlock()
+
+	if len(kitchenActions) != 0 {
+		t.Errorf("expected no AVTransport commands on slave Kitchen, got %v", kitchenActions)
+	}
+	if !slices.Contains(livingActions, "SetAVTransportURI:x-sonosapi-stream:s32830?sid=254&flags=8224") || !slices.Contains(livingActions, "Play") {
+		t.Errorf("expected SetAVTransportURI + Play on coordinator Living Room, got %v", livingActions)
+	}
+
+	// Play container station on Office; must use queue flow.
+	if err := mgr.PlayStation(ctx, "RINCON_OFFICE01400", "FV:2/2"); err != nil {
+		t.Fatalf("PlayStation container failed: %v", err)
+	}
+	lan.mu.Lock()
+	officeActions := slices.Clone(lan.speakers["RINCON_OFFICE01400"].actions)
+	lan.mu.Unlock()
+	wantOrder := []string{
+		"RemoveAllTracksFromQueue",
+		"AddURIToQueue:x-rincon-cpcontainer:1006206cplaylist",
+		"SetAVTransportURI:x-rincon-queue:RINCON_OFFICE01400#0",
+		"Play",
+	}
+	if !slices.Equal(officeActions, wantOrder) {
+		t.Errorf("unexpected container queue actions: got %v, want %v", officeActions, wantOrder)
+	}
+}
+
+func TestManager_PartialBrowseFailureAndVolumeControl(t *testing.T) {
+	lan := newFakeSonosLAN(t)
+	lan.failRadioBrowse = true
+	mgr := newTestManager(lan)
+	ctx := context.Background()
+
+	stations, err := mgr.ListStations(ctx, true)
+	if err != nil {
+		t.Fatalf("expected partial success when R:0/0 fails, got %v", err)
+	}
+	if len(stations) != 2 {
+		t.Fatalf("expected 2 favorite stations, got %d", len(stations))
+	}
+
+	if err := mgr.SetVolume(ctx, "RINCON_KITCHEN01400", 55); err != nil {
+		t.Fatalf("SetVolume failed: %v", err)
+	}
+	if err := mgr.SetVolume(ctx, "RINCON_KITCHEN01400", 150); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for volume 150, got %v", err)
+	}
+	if err := mgr.ControlPlayback(ctx, "RINCON_KITCHEN01400", "pause"); err != nil {
+		t.Fatalf("ControlPlayback pause failed: %v", err)
+	}
+}
+
+func TestManager_GroupingOperations(t *testing.T) {
+	lan := newFakeSonosLAN(t)
+	mgr := newTestManager(lan)
+	ctx := context.Background()
+
+	// Ungroup Kitchen from Living Room.
+	st, err := mgr.Ungroup(ctx, "RINCON_KITCHEN01400")
+	if err != nil {
+		t.Fatalf("Ungroup failed: %v", err)
+	}
+	if len(st.Groups) != 3 {
+		t.Fatalf("expected 3 standalone groups after Ungroup, got %d", len(st.Groups))
+	}
+
+	// Join Office to Kitchen.
+	st, err = mgr.JoinGroup(ctx, "RINCON_OFFICE01400", "RINCON_KITCHEN01400")
+	if err != nil {
+		t.Fatalf("JoinGroup failed: %v", err)
+	}
+	if len(st.Groups) != 2 {
+		t.Fatalf("expected 2 groups after JoinGroup, got %d", len(st.Groups))
+	}
+
+	// SetGroup with Office (currently a non-coordinator!) leading Living Room + Office.
+	st, err = mgr.SetGroup(ctx, "RINCON_OFFICE01400", []string{"RINCON_LIVING01400"})
+	if err != nil {
+		t.Fatalf("SetGroup failed: %v", err)
+	}
+	if len(st.Groups) != 2 {
+		t.Fatalf("expected 2 groups after SetGroup, got %d", len(st.Groups))
+	}
+	var foundOfficeGroup bool
+	for _, g := range st.Groups {
+		if g.CoordinatorID == "RINCON_OFFICE01400" {
+			foundOfficeGroup = true
+			if len(g.MemberIDs) != 2 || !slices.Contains(g.MemberIDs, "RINCON_LIVING01400") {
+				t.Errorf("expected Office + Living Room in group, got %v", g.MemberIDs)
+			}
+		}
+	}
+	if !foundOfficeGroup {
+		t.Error("expected Office to become group coordinator")
+	}
+}
+
+func TestManager_NoSpeakers(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := NewManager(Config{
+		DiscoverFunc: func(ctx context.Context) ([]string, error) {
+			return nil, nil
+		},
+		Logger: logger,
+	})
+
+	_, err := mgr.GetState(context.Background(), false)
+	if !errors.Is(err, ErrNoSpeakersFound) {
+		t.Fatalf("expected ErrNoSpeakersFound, got %v", err)
+	}
+}

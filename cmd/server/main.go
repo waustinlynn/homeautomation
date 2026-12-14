@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/waustinlynn/homeautomation/internal/server"
+	"github.com/waustinlynn/homeautomation/internal/sonos"
 )
 
 var (
@@ -36,6 +38,17 @@ func main() {
 		hostname = "unknown"
 	}
 
+	var seedIPs []string
+	for _, raw := range strings.Split(os.Getenv("SONOS_SPEAKER_IPS"), ",") {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			seedIPs = append(seedIPs, trimmed)
+		}
+	}
+	sonosMgr := sonos.NewManager(sonos.Config{
+		SeedIPs: seedIPs,
+		Logger:  logger,
+	})
+
 	addr := net.JoinHostPort(host, port)
 	info := server.BuildInfo{
 		Version:   version,
@@ -44,7 +57,7 @@ func main() {
 		Hostname:  hostname,
 	}
 
-	srv := server.NewServer(addr, info, logger)
+	srv := server.NewServer(addr, info, sonosMgr, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
