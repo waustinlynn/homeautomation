@@ -1,0 +1,20 @@
+services:
+  homeautomation:
+    image: ghcr.io/waustinlynn/homeautomation:latest
+    container_name: homeautomation
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - PORT=80
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

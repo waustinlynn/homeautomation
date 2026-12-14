@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Home Automation</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #eab308;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 1.5rem;
+    }
+    .container {
+      max-width: 760px;
+      margin: 0 auto;
+      display: grid;
+      gap: 1.25rem;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.01em; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.85rem;
+      padding: 0.3rem 0.7rem;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--ok);
+    }
+    .dot.degraded { background: var(--warn); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+    }
+    .card h2 {
+      font-size: 0.9rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-bottom: 0.85rem;
+    }
+    dl {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 0.85rem 1.25rem;
+    }
+    dt { font-size: 0.78rem; color: var(--muted); }
+    dd { font-size: 0.95rem; font-weight: 500; word-break: break-word; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.85rem;
+    }
+    .integration {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+    }
+    .integration-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.35rem;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+    .pill {
+      font-size: 0.7rem;
+      font-weight: 500;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+    }
+    .integration p { font-size: 0.85rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>Home Automation</h1>
+      <div class="badge" id="status-badge">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">Online</span>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>System</h2>
+      <dl>
+        <div>
+          <dt>Host</dt>
+          <dd>{{.Hostname}}</dd>
+        </div>
+        <div>
+          <dt>Version</dt>
+          <dd>{{.Version}}</dd>
+        </div>
+        <div>
+          <dt>Commit</dt>
+          <dd><code>{{.Commit}}</code></dd>
+        </div>
+        <div>
+          <dt>Started</dt>
+          <dd>{{.StartedAt}}</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="card">
+      <h2>Upcoming Integrations</h2>
+      <div class="grid">
+        <div class="integration">
+          <div class="integration-head">
+            <span>Sonos Speakers</span>
+            <span class="pill">Planned</span>
+          </div>
+          <p>Discover speakers on the home LAN, group rooms, and control playback &amp; volume.</p>
+        </div>
+        <div class="integration">
+          <div class="integration-head">
+            <span>Spotify</span>
+            <span class="pill">Planned</span>
+          </div>
+          <p>Browse playlists and queue music directly to selected Sonos groups.</p>
+        </div>
+        <div class="integration">
+          <div class="integration-head">
+            <span>Smart Devices</span>
+            <span class="pill">Planned</span>
+          </div>
+          <p>Unified local control for lights, switches, and sensors.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var dot = document.getElementById("status-dot");
+      var text = document.getElementById("status-text");
+      fetch("/healthz", { cache: "no-store" })
+        .then(function (res) {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          if (data && data.status === "ok") {
+            text.textContent = "Online \u00b7 " + Math.floor(data.uptime_seconds) + "s uptime";
+          }
+        })
+        .catch(function () {
+          dot.classList.add("degraded");
+          text.textContent = "Health check failed";
+        });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for homeautomation image updates every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=60s
+Unit=homeautomation-update.service
+
+[Install]
+WantedBy=timers.target

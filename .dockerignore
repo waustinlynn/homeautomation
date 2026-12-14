@@ -1,0 +1,7 @@
+.git
+.github
+deploy
+bin
+README.md
+Makefile
+*.md
