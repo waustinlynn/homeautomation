@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -19,6 +21,11 @@ type SpotifyService interface {
 	CompleteFromURL(ctx context.Context, rawURL string) (spotify.Status, error)
 	Disconnect() spotify.Status
 	ListPlaylists(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
+	ListSavedTracks(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
+	ListSavedAlbums(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
+	SaveToLibrary(ctx context.Context, uris []string) ([]string, error)
+	RemoveFromLibrary(ctx context.Context, uris []string) ([]string, error)
+	CheckLibrary(ctx context.Context, uris []string) (map[string]bool, error)
 	Search(ctx context.Context, query, itemType string) ([]spotify.Item, error)
 }
 
@@ -42,6 +49,20 @@ type spotifyPlayRequest struct {
 	URI       string `json:"uri"`
 	Title     string `json:"title"`
 	Mode      string `json:"mode"`
+}
+
+type spotifyLibraryRequest struct {
+	URI  string   `json:"uri"`
+	URIs []string `json:"uris"`
+}
+
+type spotifyLibraryResponse struct {
+	Status string   `json:"status"`
+	URIs   []string `json:"uris"`
+}
+
+type spotifyLibraryContainsResponse struct {
+	Saved map[string]bool `json:"saved"`
 }
 
 func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc SonosService, logger *slog.Logger) {
@@ -144,6 +165,105 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 		writeJSON(w, http.StatusOK, spotifyItemsResponse{Items: items}, logger)
 	})
 
+	mux.HandleFunc("GET /api/spotify/tracks", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		force := r.URL.Query().Get("refresh") == "1"
+		items, err := svc.ListSavedTracks(r.Context(), force)
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		if items == nil {
+			items = []spotify.Item{}
+		}
+		writeJSON(w, http.StatusOK, spotifyItemsResponse{Items: items}, logger)
+	})
+
+	mux.HandleFunc("GET /api/spotify/albums", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		force := r.URL.Query().Get("refresh") == "1"
+		items, err := svc.ListSavedAlbums(r.Context(), force)
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		if items == nil {
+			items = []spotify.Item{}
+		}
+		writeJSON(w, http.StatusOK, spotifyItemsResponse{Items: items}, logger)
+	})
+
+	mux.HandleFunc("GET /api/spotify/library/contains", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		uris := splitCommaURIs(r.URL.Query().Get("uris"))
+		if len(uris) == 0 {
+			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "uris query parameter is required"}, logger)
+			return
+		}
+		saved, err := svc.CheckLibrary(r.Context(), uris)
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		if saved == nil {
+			saved = map[string]bool{}
+		}
+		writeJSON(w, http.StatusOK, spotifyLibraryContainsResponse{Saved: saved}, logger)
+	})
+
+	mux.HandleFunc("PUT /api/spotify/library", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		var req spotifyLibraryRequest
+		if !decodeJSONBody(w, r, &req, logger) {
+			return
+		}
+		saved, err := svc.SaveToLibrary(r.Context(), collectLibraryURIs(req))
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, spotifyLibraryResponse{Status: "ok", URIs: saved}, logger)
+	})
+
+	mux.HandleFunc("DELETE /api/spotify/library", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		var req spotifyLibraryRequest
+		var uris []string
+		err := json.NewDecoder(r.Body).Decode(&req)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if raw := strings.TrimSpace(r.URL.Query().Get("uris")); raw != "" {
+					uris = splitCommaURIs(raw)
+				} else {
+					writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "invalid JSON request body"}, logger)
+					return
+				}
+			} else {
+				writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "invalid JSON request body"}, logger)
+				return
+			}
+		} else {
+			uris = collectLibraryURIs(req)
+		}
+		removed, err := svc.RemoveFromLibrary(r.Context(), uris)
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, spotifyLibraryResponse{Status: "ok", URIs: removed}, logger)
+	})
+
 	mux.HandleFunc("GET /api/spotify/search", func(w http.ResponseWriter, r *http.Request) {
 		if !requireSvc(w) {
 			return
@@ -196,10 +316,38 @@ func writeSpotifyError(w http.ResponseWriter, logger *slog.Logger, err error) {
 		status = http.StatusBadRequest
 	default:
 		var apiErr *spotify.APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusTooManyRequests {
-			status = http.StatusTooManyRequests
+		if errors.As(err, &apiErr) {
+			switch apiErr.StatusCode {
+			case http.StatusForbidden:
+				status = http.StatusForbidden
+			case http.StatusTooManyRequests:
+				status = http.StatusTooManyRequests
+			}
 		}
 	}
 	logger.Warn("spotify request failed", "status", status, "error", err)
 	writeJSON(w, status, apiErrorResponse{Error: err.Error()}, logger)
+}
+
+func collectLibraryURIs(req spotifyLibraryRequest) []string {
+	var uris []string
+	if trimmed := strings.TrimSpace(req.URI); trimmed != "" {
+		uris = append(uris, trimmed)
+	}
+	for _, u := range req.URIs {
+		if trimmed := strings.TrimSpace(u); trimmed != "" {
+			uris = append(uris, trimmed)
+		}
+	}
+	return uris
+}
+
+func splitCommaURIs(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }

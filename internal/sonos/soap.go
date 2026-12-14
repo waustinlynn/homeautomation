@@ -168,6 +168,16 @@ func stopAVTransport(ctx context.Context, client *http.Client, addr string) erro
 	return err
 }
 
+func nextAVTransport(ctx context.Context, client *http.Client, addr string) error {
+	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "Next", `<InstanceID>0</InstanceID>`)
+	return err
+}
+
+func previousAVTransport(ctx context.Context, client *http.Client, addr string) error {
+	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "Previous", `<InstanceID>0</InstanceID>`)
+	return err
+}
+
 func becomeCoordinatorOfStandaloneGroup(ctx context.Context, client *http.Client, addr string) error {
 	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "BecomeCoordinatorOfStandaloneGroup", `<InstanceID>0</InstanceID>`)
 	return err

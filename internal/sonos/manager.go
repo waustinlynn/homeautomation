@@ -321,14 +321,16 @@ func (m *Manager) spotifyAccountCandidates(ctx context.Context, addr string) []s
 	return candidates
 }
 
-// ControlPlayback sends play, pause, or stop to the coordinator of speakerID's group.
+// ControlPlayback sends play, pause, stop, next, or previous to the coordinator of speakerID's group.
 func (m *Manager) ControlPlayback(ctx context.Context, speakerID, action string) error {
 	if strings.TrimSpace(speakerID) == "" {
 		return fmt.Errorf("%w: speaker_id is required", ErrInvalidArgument)
 	}
 	act := strings.ToLower(strings.TrimSpace(action))
-	if act != "play" && act != "pause" && act != "stop" {
-		return fmt.Errorf("%w: action must be play, pause, or stop", ErrInvalidArgument)
+	switch act {
+	case "play", "pause", "stop", "next", "previous", "prev":
+	default:
+		return fmt.Errorf("%w: action must be play, pause, stop, next, or previous", ErrInvalidArgument)
 	}
 
 	speakers, _, _, err := m.fetchTopology(ctx, false)
@@ -348,6 +350,10 @@ func (m *Manager) ControlPlayback(ctx context.Context, speakerID, action string)
 		return pauseAVTransport(ctx, m.client, addr)
 	case "stop":
 		return stopAVTransport(ctx, m.client, addr)
+	case "next":
+		return nextAVTransport(ctx, m.client, addr)
+	case "previous", "prev":
+		return previousAVTransport(ctx, m.client, addr)
 	default:
 		return ErrInvalidArgument
 	}

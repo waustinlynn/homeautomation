@@ -30,13 +30,15 @@ func (e *APIError) Error() string {
 
 // Status describes the current Spotify configuration and connection state.
 type Status struct {
-	Configured     bool   `json:"configured"`
-	Connected      bool   `json:"connected"`
-	UserName       string `json:"user_name,omitempty"`
-	RedirectURI    string `json:"redirect_uri,omitempty"`
-	TokenPersisted bool   `json:"token_persisted"`
-	AuthMode       string `json:"auth_mode,omitempty"`
-	Message        string `json:"message,omitempty"`
+	Configured     bool     `json:"configured"`
+	Connected      bool     `json:"connected"`
+	UserName       string   `json:"user_name,omitempty"`
+	RedirectURI    string   `json:"redirect_uri,omitempty"`
+	TokenPersisted bool     `json:"token_persisted"`
+	AuthMode       string   `json:"auth_mode,omitempty"`
+	Scopes         []string `json:"scopes,omitempty"`
+	LibraryEnabled bool     `json:"library_enabled"`
+	Message        string   `json:"message,omitempty"`
 }
 
 // Item represents a playable Spotify playlist, album, or track returned to the UI.

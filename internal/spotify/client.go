@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,10 +25,13 @@ import (
 const (
 	defaultAccountsBaseURL = "https://accounts.spotify.com"
 	defaultAPIBaseURL      = "https://api.spotify.com"
-	authScopes             = "playlist-read-private playlist-read-collaborative"
+	authScopes             = "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify"
 	pendingAuthTTL         = 15 * time.Minute
 	maxPendingAuths        = 32
+	maxLibraryURIs         = 40
 )
+
+var spotifyLibraryIDRegexp = regexp.MustCompile(`^[A-Za-z0-9]+$`)
 
 // Config configures the Spotify OAuth and Web API client.
 type Config struct {
@@ -51,9 +55,10 @@ type pendingAuth struct {
 type persistedToken struct {
 	RefreshToken string `json:"refresh_token"`
 	UserName     string `json:"user_name,omitempty"`
+	Scope        string `json:"scope,omitempty"`
 }
 
-// Client manages Spotify OAuth 2.0 (Auth Code or PKCE), token refresh, playlists, and search.
+// Client manages Spotify OAuth 2.0 (Auth Code or PKCE), token refresh, playlists, library, and search.
 type Client struct {
 	cfg    Config
 	client *http.Client
@@ -66,11 +71,16 @@ type Client struct {
 	refreshToken   string
 	expiresAt      time.Time
 	userName       string
+	scope          string
 	tokenPersisted bool
 
-	pending       map[string]pendingAuth
-	playlistCache []Item
-	playlistAt    time.Time
+	pending          map[string]pendingAuth
+	playlistCache    []Item
+	playlistAt       time.Time
+	savedTracksCache []Item
+	savedTracksAt    time.Time
+	savedAlbumsCache []Item
+	savedAlbumsAt    time.Time
 }
 
 // NewClient creates a Spotify API client and loads any persisted or configured refresh token.
@@ -114,6 +124,7 @@ func NewClient(cfg Config) *Client {
 		if tok, err := loadTokenFile(cfg.TokenFile); err == nil && strings.TrimSpace(tok.RefreshToken) != "" {
 			c.refreshToken = strings.TrimSpace(tok.RefreshToken)
 			c.userName = strings.TrimSpace(tok.UserName)
+			c.scope = strings.TrimSpace(tok.Scope)
 			c.tokenPersisted = true
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			logger.Warn("failed to load spotify token file", "path", cfg.TokenFile, "error", err)
@@ -134,6 +145,7 @@ func (c *Client) Status(ctx context.Context) Status {
 	configured := c.cfg.ClientID != ""
 	connected := configured && (c.refreshToken != "" || (c.accessToken != "" && time.Now().Before(c.expiresAt)))
 	userName := c.userName
+	scope := c.scope
 	persisted := c.tokenPersisted
 	authMode := "pkce"
 	if c.cfg.ClientSecret != "" {
@@ -148,10 +160,11 @@ func (c *Client) Status(ctx context.Context) Status {
 			c.mu.Lock()
 			c.userName = name
 			rt := c.refreshToken
+			curScope := c.scope
 			tokenFile := c.cfg.TokenFile
 			c.mu.Unlock()
 			if tokenFile != "" && rt != "" {
-				if err := saveTokenFile(tokenFile, persistedToken{RefreshToken: rt, UserName: name}); err != nil {
+				if err := saveTokenFile(tokenFile, persistedToken{RefreshToken: rt, UserName: name, Scope: curScope}); err != nil {
 					c.logger.Warn("failed to update spotify user name in token file", "error", err)
 				}
 			}
@@ -165,6 +178,8 @@ func (c *Client) Status(ctx context.Context) Status {
 		RedirectURI:    redirectURI,
 		TokenPersisted: persisted,
 		AuthMode:       authMode,
+		Scopes:         strings.Fields(scope),
+		LibraryEnabled: hasLibraryScopes(scope),
 	}
 }
 
@@ -313,6 +328,7 @@ func (c *Client) CompleteCallback(ctx context.Context, code, state string) (Stat
 		expiresIn = 3600
 	}
 
+	tokScope := strings.TrimSpace(tok.Scope)
 	c.mu.Lock()
 	c.accessToken = tok.AccessToken
 	if tok.RefreshToken != "" {
@@ -320,15 +336,15 @@ func (c *Client) CompleteCallback(ctx context.Context, code, state string) (Stat
 	}
 	c.expiresAt = time.Now().Add(time.Duration(expiresIn) * time.Second)
 	c.userName = ""
-	c.playlistCache = nil
-	c.playlistAt = time.Time{}
+	c.scope = tokScope
+	c.invalidateLibraryCachesLocked()
 	rt := c.refreshToken
 	c.mu.Unlock()
 
 	userName, _ := c.fetchUserName(ctx)
 	persisted := false
 	if c.cfg.TokenFile != "" && rt != "" {
-		if err := saveTokenFile(c.cfg.TokenFile, persistedToken{RefreshToken: rt, UserName: userName}); err != nil {
+		if err := saveTokenFile(c.cfg.TokenFile, persistedToken{RefreshToken: rt, UserName: userName, Scope: tokScope}); err != nil {
 			c.logger.Warn("failed to persist spotify refresh token", "path", c.cfg.TokenFile, "error", err)
 		} else {
 			persisted = true
@@ -356,9 +372,9 @@ func (c *Client) Disconnect() Status {
 	c.refreshToken = ""
 	c.expiresAt = time.Time{}
 	c.userName = ""
+	c.scope = ""
 	c.tokenPersisted = false
-	c.playlistCache = nil
-	c.playlistAt = time.Time{}
+	c.invalidateLibraryCachesLocked()
 	tokenFile := c.cfg.TokenFile
 	c.mu.Unlock()
 
@@ -478,6 +494,251 @@ func (c *Client) Search(ctx context.Context, query, itemType string) ([]Item, er
 	return out, nil
 }
 
+// ListSavedTracks returns the current user's saved Spotify tracks, using a short TTL cache.
+func (c *Client) ListSavedTracks(ctx context.Context, forceRefresh bool) ([]Item, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	if !forceRefresh {
+		c.mu.RLock()
+		if len(c.savedTracksCache) > 0 && time.Since(c.savedTracksAt) < c.cfg.PlaylistCacheTTL {
+			cached := slices.Clone(c.savedTracksCache)
+			c.mu.RUnlock()
+			return cached, nil
+		}
+		c.mu.RUnlock()
+	}
+
+	const pageSize = 50
+	const maxItems = 100
+
+	var items []Item
+	offset := 0
+	for offset < maxItems {
+		path := fmt.Sprintf("/v1/me/tracks?limit=%d&offset=%d", pageSize, offset)
+		var resp apiSavedTrackPage
+		if err := c.doAPIJSON(ctx, path, &resp); err != nil {
+			if offset == 0 {
+				return nil, err
+			}
+			break
+		}
+		for _, entry := range resp.Items {
+			if entry == nil || entry.Track == nil || strings.TrimSpace(entry.Track.URI) == "" {
+				continue
+			}
+			items = append(items, mapTrack(*entry.Track))
+		}
+		if len(resp.Items) == 0 || resp.Next == "" || len(items) >= maxItems {
+			break
+		}
+		offset += len(resp.Items)
+	}
+
+	c.mu.Lock()
+	c.savedTracksCache = slices.Clone(items)
+	c.savedTracksAt = time.Now()
+	c.mu.Unlock()
+
+	return items, nil
+}
+
+// ListSavedAlbums returns the current user's saved Spotify albums, using a short TTL cache.
+func (c *Client) ListSavedAlbums(ctx context.Context, forceRefresh bool) ([]Item, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	if !forceRefresh {
+		c.mu.RLock()
+		if len(c.savedAlbumsCache) > 0 && time.Since(c.savedAlbumsAt) < c.cfg.PlaylistCacheTTL {
+			cached := slices.Clone(c.savedAlbumsCache)
+			c.mu.RUnlock()
+			return cached, nil
+		}
+		c.mu.RUnlock()
+	}
+
+	const pageSize = 50
+	const maxItems = 100
+
+	var items []Item
+	offset := 0
+	for offset < maxItems {
+		path := fmt.Sprintf("/v1/me/albums?limit=%d&offset=%d", pageSize, offset)
+		var resp apiSavedAlbumPage
+		if err := c.doAPIJSON(ctx, path, &resp); err != nil {
+			if offset == 0 {
+				return nil, err
+			}
+			break
+		}
+		for _, entry := range resp.Items {
+			if entry == nil || entry.Album == nil || strings.TrimSpace(entry.Album.URI) == "" {
+				continue
+			}
+			items = append(items, mapAlbum(*entry.Album))
+		}
+		if len(resp.Items) == 0 || resp.Next == "" || len(items) >= maxItems {
+			break
+		}
+		offset += len(resp.Items)
+	}
+
+	c.mu.Lock()
+	c.savedAlbumsCache = slices.Clone(items)
+	c.savedAlbumsAt = time.Now()
+	c.mu.Unlock()
+
+	return items, nil
+}
+
+// NormalizeLibraryURI parses and normalizes a Spotify URI or open.spotify.com URL for library endpoints.
+func NormalizeLibraryURI(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("%w: spotify uri is required", ErrInvalidArgument)
+	}
+
+	if strings.HasPrefix(strings.ToLower(trimmed), "spotify:") {
+		parts := strings.Split(trimmed, ":")
+		if len(parts) == 3 {
+			return validateLibraryRef(parts[1], parts[2])
+		}
+		if len(parts) == 5 && strings.EqualFold(parts[1], "user") && strings.EqualFold(parts[3], "playlist") {
+			return validateLibraryRef("playlist", parts[4])
+		}
+		return "", fmt.Errorf("%w: unsupported spotify uri format", ErrInvalidArgument)
+	}
+
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Host, "open.spotify.com") || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", fmt.Errorf("%w: unsupported spotify uri format", ErrInvalidArgument)
+	}
+
+	path := strings.Trim(u.Path, "/")
+	if path == "" {
+		return "", fmt.Errorf("%w: missing spotify resource path", ErrInvalidArgument)
+	}
+	segments := strings.Split(path, "/")
+	if len(segments) > 0 && strings.HasPrefix(strings.ToLower(segments[0]), "intl-") {
+		segments = segments[1:]
+	}
+	if len(segments) >= 4 && strings.EqualFold(segments[0], "user") && strings.EqualFold(segments[2], "playlist") {
+		return validateLibraryRef("playlist", segments[3])
+	}
+	if len(segments) < 2 {
+		return "", fmt.Errorf("%w: missing spotify resource id", ErrInvalidArgument)
+	}
+	return validateLibraryRef(segments[0], segments[1])
+}
+
+func validateLibraryRef(kind, id string) (string, error) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	cleanID := strings.TrimSpace(id)
+	switch k {
+	case "track", "album", "playlist", "artist", "episode", "show", "audiobook":
+	default:
+		return "", fmt.Errorf("%w: unsupported spotify library resource type %q", ErrInvalidArgument, kind)
+	}
+	if !spotifyLibraryIDRegexp.MatchString(cleanID) {
+		return "", fmt.Errorf("%w: invalid spotify resource id", ErrInvalidArgument)
+	}
+	return "spotify:" + k + ":" + cleanID, nil
+}
+
+func normalizeLibraryURIs(rawURIs []string) ([]string, error) {
+	if len(rawURIs) == 0 {
+		return nil, fmt.Errorf("%w: at least one spotify uri is required", ErrInvalidArgument)
+	}
+	out := make([]string, 0, len(rawURIs))
+	seen := make(map[string]struct{}, len(rawURIs))
+	for _, raw := range rawURIs {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		norm, err := NormalizeLibraryURI(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: at least one spotify uri is required", ErrInvalidArgument)
+	}
+	if len(out) > maxLibraryURIs {
+		return nil, fmt.Errorf("%w: at most %d uris may be requested at once", ErrInvalidArgument, maxLibraryURIs)
+	}
+	return out, nil
+}
+
+// SaveToLibrary saves one or more Spotify items (tracks, albums, playlists, etc.) to the user's library.
+func (c *Client) SaveToLibrary(ctx context.Context, uris []string) ([]string, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	normalized, err := normalizeLibraryURIs(uris)
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	params.Set("uris", strings.Join(normalized, ","))
+	if err := c.doAPIRequest(ctx, http.MethodPut, "/v1/me/library?"+params.Encode(), nil); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.invalidateLibraryCachesLocked()
+	c.mu.Unlock()
+	return normalized, nil
+}
+
+// RemoveFromLibrary removes one or more Spotify items from the user's library.
+func (c *Client) RemoveFromLibrary(ctx context.Context, uris []string) ([]string, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	normalized, err := normalizeLibraryURIs(uris)
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	params.Set("uris", strings.Join(normalized, ","))
+	if err := c.doAPIRequest(ctx, http.MethodDelete, "/v1/me/library?"+params.Encode(), nil); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.invalidateLibraryCachesLocked()
+	c.mu.Unlock()
+	return normalized, nil
+}
+
+// CheckLibrary reports which of the given Spotify URIs are currently saved in the user's library.
+func (c *Client) CheckLibrary(ctx context.Context, uris []string) (map[string]bool, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	normalized, err := normalizeLibraryURIs(uris)
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	params.Set("uris", strings.Join(normalized, ","))
+	var flags []bool
+	if err := c.doAPIRequest(ctx, http.MethodGet, "/v1/me/library/contains?"+params.Encode(), &flags); err != nil {
+		return nil, err
+	}
+	result := make(map[string]bool, len(normalized))
+	for i, uri := range normalized {
+		if i < len(flags) {
+			result[uri] = flags[i]
+		}
+	}
+	return result, nil
+}
+
 func (c *Client) fetchUserName(ctx context.Context) (string, error) {
 	var me struct {
 		DisplayName string `json:"display_name"`
@@ -493,12 +754,16 @@ func (c *Client) fetchUserName(ctx context.Context) (string, error) {
 }
 
 func (c *Client) doAPIJSON(ctx context.Context, path string, dst any) error {
+	return c.doAPIRequest(ctx, http.MethodGet, path, dst)
+}
+
+func (c *Client) doAPIRequest(ctx context.Context, method, path string, dst any) error {
 	token, err := c.ensureAccessToken(ctx, false)
 	if err != nil {
 		return err
 	}
 
-	status, body, retryAfter, err := c.getWithBearer(ctx, path, token)
+	status, body, retryAfter, err := c.doWithBearer(ctx, method, path, token)
 	if err != nil {
 		return err
 	}
@@ -507,7 +772,7 @@ func (c *Client) doAPIJSON(ctx context.Context, path string, dst any) error {
 		if err != nil {
 			return err
 		}
-		status, body, retryAfter, err = c.getWithBearer(ctx, path, token)
+		status, body, retryAfter, err = c.doWithBearer(ctx, method, path, token)
 		if err != nil {
 			return err
 		}
@@ -525,8 +790,8 @@ func (c *Client) doAPIJSON(ctx context.Context, path string, dst any) error {
 	return nil
 }
 
-func (c *Client) getWithBearer(ctx context.Context, path, token string) (int, []byte, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.APIBaseURL+path, nil)
+func (c *Client) doWithBearer(ctx context.Context, method, path, token string) (int, []byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.cfg.APIBaseURL+path, nil)
 	if err != nil {
 		return 0, nil, 0, err
 	}
@@ -609,14 +874,20 @@ func (c *Client) ensureAccessToken(ctx context.Context, forceRefresh bool) (stri
 	if respTok.RefreshToken != "" {
 		c.refreshToken = respTok.RefreshToken
 	}
+	oldScope := c.scope
+	if s := strings.TrimSpace(respTok.Scope); s != "" {
+		c.scope = s
+	}
 	c.expiresAt = time.Now().Add(time.Duration(expiresIn) * time.Second)
 	newRT := c.refreshToken
 	userName := c.userName
+	newScope := c.scope
 	rotated := respTok.RefreshToken != "" && respTok.RefreshToken != rt
+	scopeChanged := newScope != "" && newScope != oldScope
 	c.mu.Unlock()
 
-	if rotated && c.cfg.TokenFile != "" && newRT != "" {
-		if err := saveTokenFile(c.cfg.TokenFile, persistedToken{RefreshToken: newRT, UserName: userName}); err != nil {
+	if (rotated || scopeChanged) && c.cfg.TokenFile != "" && newRT != "" {
+		if err := saveTokenFile(c.cfg.TokenFile, persistedToken{RefreshToken: newRT, UserName: userName, Scope: newScope}); err != nil {
 			c.logger.Warn("failed to persist rotated spotify refresh token", "path", c.cfg.TokenFile, "error", err)
 		} else {
 			c.mu.Lock()
@@ -633,6 +904,7 @@ type tokenResponse struct {
 	TokenType        string `json:"token_type"`
 	ExpiresIn        int    `json:"expires_in"`
 	RefreshToken     string `json:"refresh_token"`
+	Scope            string `json:"scope"`
 	Error            string `json:"error"`
 	ErrorDescription string `json:"error_description"`
 }
@@ -689,10 +961,40 @@ func (c *Client) clearTokens() {
 	c.refreshToken = ""
 	c.expiresAt = time.Time{}
 	c.userName = ""
+	c.scope = ""
 	c.tokenPersisted = false
+	c.invalidateLibraryCachesLocked()
+	c.mu.Unlock()
+}
+
+func (c *Client) invalidateLibraryCachesLocked() {
 	c.playlistCache = nil
 	c.playlistAt = time.Time{}
-	c.mu.Unlock()
+	c.savedTracksCache = nil
+	c.savedTracksAt = time.Time{}
+	c.savedAlbumsCache = nil
+	c.savedAlbumsAt = time.Time{}
+}
+
+func hasLibraryScopes(scope string) bool {
+	if strings.TrimSpace(scope) == "" {
+		return false
+	}
+	have := make(map[string]struct{})
+	for _, s := range strings.Fields(scope) {
+		have[s] = struct{}{}
+	}
+	for _, req := range []string{
+		"user-library-read",
+		"user-library-modify",
+		"playlist-modify-public",
+		"playlist-modify-private",
+	} {
+		if _, ok := have[req]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 type apiImage struct {
@@ -753,6 +1055,20 @@ type apiSearchResponse struct {
 	Tracks *struct {
 		Items []*apiTrack `json:"items"`
 	} `json:"tracks"`
+}
+
+type apiSavedTrackPage struct {
+	Items []*struct {
+		Track *apiTrack `json:"track"`
+	} `json:"items"`
+	Next string `json:"next"`
+}
+
+type apiSavedAlbumPage struct {
+	Items []*struct {
+		Album *apiAlbum `json:"album"`
+	} `json:"items"`
+	Next string `json:"next"`
 }
 
 func mapPlaylist(pl apiPlaylist) Item {

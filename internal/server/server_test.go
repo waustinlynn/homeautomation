@@ -101,6 +101,14 @@ type stubSpotifyService struct {
 	completeErr error
 	playlists   []spotify.Item
 	playlistErr error
+	tracks      []spotify.Item
+	tracksErr   error
+	albums      []spotify.Item
+	albumsErr   error
+	savedMap    map[string]bool
+	containsErr error
+	saveErr     error
+	removeErr   error
 	searchRes   []spotify.Item
 	searchErr   error
 
@@ -109,6 +117,9 @@ type stubSpotifyService struct {
 	lastCallbackURL string
 	lastSearchQ     string
 	lastSearchType  string
+	lastSavedURIs   []string
+	lastRemovedURIs []string
+	lastCheckedURIs []string
 	disconnected    bool
 }
 
@@ -140,6 +151,29 @@ func (s *stubSpotifyService) Disconnect() spotify.Status {
 
 func (s *stubSpotifyService) ListPlaylists(_ context.Context, _ bool) ([]spotify.Item, error) {
 	return s.playlists, s.playlistErr
+}
+
+func (s *stubSpotifyService) ListSavedTracks(_ context.Context, _ bool) ([]spotify.Item, error) {
+	return s.tracks, s.tracksErr
+}
+
+func (s *stubSpotifyService) ListSavedAlbums(_ context.Context, _ bool) ([]spotify.Item, error) {
+	return s.albums, s.albumsErr
+}
+
+func (s *stubSpotifyService) SaveToLibrary(_ context.Context, uris []string) ([]string, error) {
+	s.lastSavedURIs = uris
+	return uris, s.saveErr
+}
+
+func (s *stubSpotifyService) RemoveFromLibrary(_ context.Context, uris []string) ([]string, error) {
+	s.lastRemovedURIs = uris
+	return uris, s.removeErr
+}
+
+func (s *stubSpotifyService) CheckLibrary(_ context.Context, uris []string) (map[string]bool, error) {
+	s.lastCheckedURIs = uris
+	return s.savedMap, s.containsErr
 }
 
 func (s *stubSpotifyService) Search(_ context.Context, query, itemType string) ([]spotify.Item, error) {
@@ -189,6 +223,28 @@ func TestGetIndex(t *testing.T) {
 	}
 }
 
+func TestGetAccount(t *testing.T) {
+	h := newTestHandler()
+	req := httptest.NewRequest(http.MethodGet, "/account", nil)
+	rec := httptest.NewRecorder()
+
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", rec.Code)
+	}
+	ct := rec.Header().Get("Content-Type")
+	if !strings.Contains(ct, "text/html") {
+		t.Fatalf("expected text/html content type, got %q", ct)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Account", "Spotify Account", "/static/account.js"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected body to contain %q", want)
+		}
+	}
+}
+
 func TestStaticAssets(t *testing.T) {
 	h := newTestHandler()
 	for _, tc := range []struct {
@@ -197,6 +253,7 @@ func TestStaticAssets(t *testing.T) {
 	}{
 		{"/static/style.css", "text/css"},
 		{"/static/app.js", "javascript"},
+		{"/static/account.js", "javascript"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		rec := httptest.NewRecorder()
@@ -299,12 +356,14 @@ func TestSonosAPIEndpoints(t *testing.T) {
 		t.Fatalf("POST play-station failed: code=%d speaker=%q station=%q", rec.Code, svc.lastSpeakerID, svc.lastStationID)
 	}
 
-	// POST playback
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sonos/playback",
-		bytes.NewBufferString(`{"speaker_id":"RINCON_1","action":"pause"}`)))
-	if rec.Code != http.StatusOK || svc.lastAction != "pause" {
-		t.Fatalf("POST playback failed: code=%d action=%q", rec.Code, svc.lastAction)
+	// POST playback (pause, next, previous)
+	for _, act := range []string{"pause", "next", "previous"} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sonos/playback",
+			bytes.NewBufferString(`{"speaker_id":"RINCON_1","action":"`+act+`"}`)))
+		if rec.Code != http.StatusOK || svc.lastAction != act {
+			t.Fatalf("POST playback %s failed: code=%d action=%q", act, rec.Code, svc.lastAction)
+		}
 	}
 
 	// POST volume (0 is valid; missing volume field is 400)
@@ -424,6 +483,9 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 		authURL:     "https://accounts.spotify.com/authorize?state=abc",
 		redirectURI: "http://127.0.0.1:8080/api/spotify/callback",
 		playlists:   []spotify.Item{{ID: "p1", Type: "playlist", URI: "spotify:playlist:P1", Name: "Mix"}},
+		tracks:      []spotify.Item{{ID: "t1", Type: "track", URI: "spotify:track:T1", Name: "Liked Track"}},
+		albums:      []spotify.Item{{ID: "a1", Type: "album", URI: "spotify:album:A1", Name: "Saved Album"}},
+		savedMap:    map[string]bool{"spotify:track:T1": true},
 		searchRes:   []spotify.Item{{ID: "t1", Type: "track", URI: "spotify:track:T1", Name: "Song"}},
 	}
 	h := newTestHandlerWithServices(sonosSvc, spotSvc)
@@ -464,11 +526,56 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 		t.Fatalf("POST complete failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// GET playlists & search
+	// GET playlists, tracks, albums & search
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/playlists", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spotify:playlist:P1"`) {
 		t.Fatalf("GET playlists failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/tracks", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spotify:track:T1"`) {
+		t.Fatalf("GET tracks failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/albums", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spotify:album:A1"`) {
+		t.Fatalf("GET albums failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// GET library/contains
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/library/contains?uris=spotify:track:T1", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spotify:track:T1":true`) {
+		t.Fatalf("GET library/contains failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/library/contains", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when uris query missing, got %d", rec.Code)
+	}
+
+	// PUT & DELETE /api/spotify/library
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/spotify/library",
+		bytes.NewBufferString(`{"uri":"spotify:track:T1","uris":["spotify:album:A1"]}`)))
+	if rec.Code != http.StatusOK || len(spotSvc.lastSavedURIs) != 2 {
+		t.Fatalf("PUT library failed: code=%d uris=%v body=%s", rec.Code, spotSvc.lastSavedURIs, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/spotify/library",
+		bytes.NewBufferString(`{"uri":"spotify:track:T1"}`)))
+	if rec.Code != http.StatusOK || len(spotSvc.lastRemovedURIs) != 1 || spotSvc.lastRemovedURIs[0] != "spotify:track:T1" {
+		t.Fatalf("DELETE library JSON failed: code=%d uris=%v", rec.Code, spotSvc.lastRemovedURIs)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/spotify/library?uris=spotify:album:A1,spotify:playlist:P1", nil))
+	if rec.Code != http.StatusOK || len(spotSvc.lastRemovedURIs) != 2 || spotSvc.lastRemovedURIs[1] != "spotify:playlist:P1" {
+		t.Fatalf("DELETE library query failed: code=%d uris=%v body=%s", rec.Code, spotSvc.lastRemovedURIs, rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
@@ -545,6 +652,14 @@ func TestSpotifyAPIErrorMapping(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/search?q=test", nil))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("expected 502 for 500 upstream API error, got %d", rec.Code)
+	}
+
+	// 403 Forbidden upstream API error
+	spotSvc.tracksErr = &spotify.APIError{StatusCode: http.StatusForbidden, Message: "insufficient scope"}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/tracks", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for forbidden upstream API error, got %d", rec.Code)
 	}
 
 	// nil service -> 503

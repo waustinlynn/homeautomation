@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -330,5 +332,265 @@ func TestClientPlaylistsSearchAndRefresh(t *testing.T) {
 	}
 	if cBroken.Status(ctx).Connected {
 		t.Fatalf("expected Connected=false after invalid_grant")
+	}
+}
+
+func TestNormalizeLibraryURI(t *testing.T) {
+	valid := []struct {
+		in   string
+		want string
+	}{
+		{"spotify:track:7a3LWj5xSFhFRYmztS8wgK", "spotify:track:7a3LWj5xSFhFRYmztS8wgK"},
+		{"spotify:album:4aawyAB9vmqN3uQ7FjRGTy", "spotify:album:4aawyAB9vmqN3uQ7FjRGTy"},
+		{"spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"},
+		{"spotify:artist:4Z8W4fKeB5YxbusRsdQVPb", "spotify:artist:4Z8W4fKeB5YxbusRsdQVPb"},
+		{"spotify:episode:512ojhOuo1ktJprKbVcKyQ", "spotify:episode:512ojhOuo1ktJprKbVcKyQ"},
+		{"spotify:show:5CfCWKI5pZ28U0uOzXkDHe", "spotify:show:5CfCWKI5pZ28U0uOzXkDHe"},
+		{"spotify:audiobook:7iHfbu1YPACw6oZPAFJtqe", "spotify:audiobook:7iHfbu1YPACw6oZPAFJtqe"},
+		{"spotify:user:spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"},
+		{"https://open.spotify.com/intl-en/track/7a3LWj5xSFhFRYmztS8wgK?si=abc123", "spotify:track:7a3LWj5xSFhFRYmztS8wgK"},
+		{"https://open.spotify.com/user/demo/playlist/37i9dQZF1DXcBWIGoYBM5M?si=xyz", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"},
+	}
+	for _, tc := range valid {
+		got, err := NormalizeLibraryURI(tc.in)
+		if err != nil {
+			t.Errorf("NormalizeLibraryURI(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("NormalizeLibraryURI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"https://example.com/track/123",
+		"spotify:user:someone",
+		"spotify:track:bad-id!",
+		"https://open.spotify.com/track/",
+		"https://open.spotify.com/genre/pop",
+	}
+	for _, raw := range invalid {
+		if got, err := NormalizeLibraryURI(raw); !errors.Is(err, ErrInvalidArgument) {
+			t.Errorf("NormalizeLibraryURI(%q) expected ErrInvalidArgument, got got=%q err=%v", raw, got, err)
+		}
+	}
+}
+
+func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
+	var tracksCalls atomic.Int32
+	var albumsCalls atomic.Int32
+	var playlistCalls atomic.Int32
+	var libraryPUTCount atomic.Int32
+	var libraryDELCount atomic.Int32
+	var lastLibraryMethod string
+	var lastLibraryURIs string
+	var lastContainsURIs string
+	var refreshCount atomic.Int32
+
+	fullScopes := "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify"
+
+	accURL, apiURL := newMockSpotifyServers(t, func(kind string, w http.ResponseWriter, r *http.Request) {
+		if kind == "accounts" {
+			n := refreshCount.Add(1)
+			if n == 1 {
+				_, _ = io.WriteString(w, `{"access_token":"lib-tok-1","refresh_token":"ref-1","expires_in":3600,"scope":"`+fullScopes+`"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"access_token":"lib-tok-2","refresh_token":"ref-2","expires_in":3600,"scope":"`+fullScopes+`"}`)
+			return
+		}
+
+		switch r.URL.Path {
+		case "/v1/me":
+			_, _ = io.WriteString(w, `{"id":"u1","display_name":"Austin"}`)
+		case "/v1/me/playlists":
+			playlistCalls.Add(1)
+			_, _ = io.WriteString(w, `{"items":[{"id":"p1","uri":"spotify:playlist:P1","name":"Mix"}],"next":""}`)
+		case "/v1/me/tracks":
+			tracksCalls.Add(1)
+			if r.URL.Query().Get("offset") == "0" {
+				_, _ = io.WriteString(w, `{"items":[null,{"track":null},{"track":{"id":"t1","uri":"spotify:track:T1","name":"Track 1","artists":[{"name":"Artist A"}],"album":{"name":"Alb 1"}}}],"next":"https://api.spotify.com/v1/me/tracks?offset=3"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"items":[{"track":{"id":"t2","uri":"spotify:track:T2","name":"Track 2","artists":[{"name":"Artist B"}]}}],"next":""}`)
+		case "/v1/me/albums":
+			albumsCalls.Add(1)
+			if r.URL.Query().Get("offset") == "0" {
+				_, _ = io.WriteString(w, `{"items":[null,{"album":null},{"album":{"id":"a1","uri":"spotify:album:A1","name":"Album 1","artists":[{"name":"Artist C"}],"total_tracks":8}}],"next":"https://api.spotify.com/v1/me/albums?offset=3"}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"items":[{"album":{"id":"a2","uri":"spotify:album:A2","name":"Album 2","total_tracks":5}}],"next":""}`)
+		case "/v1/me/library":
+			if r.Header.Get("Authorization") == "Bearer lib-tok-1" && r.Method == http.MethodPut && libraryPUTCount.Load() == 0 {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":{"status":401,"message":"expired"}}`)
+				return
+			}
+			lastLibraryMethod = r.Method
+			lastLibraryURIs = r.URL.Query().Get("uris")
+			if r.Method == http.MethodPut {
+				libraryPUTCount.Add(1)
+			} else if r.Method == http.MethodDelete {
+				libraryDELCount.Add(1)
+			}
+			w.WriteHeader(http.StatusOK)
+		case "/v1/me/library/contains":
+			lastContainsURIs = r.URL.Query().Get("uris")
+			_, _ = io.WriteString(w, `[true,false]`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	tokenPath := filepath.Join(t.TempDir(), "token.json")
+	c := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		TokenFile:       tokenPath,
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
+	ctx := context.Background()
+	authURL, _, err := c.StartAuth()
+	if err != nil {
+		t.Fatalf("StartAuth failed: %v", err)
+	}
+	u, _ := url.Parse(authURL)
+	gotScopes := strings.Fields(u.Query().Get("scope"))
+	for _, wantScope := range []string{"user-library-read", "user-library-modify", "playlist-modify-public", "playlist-modify-private"} {
+		if !slices.Contains(gotScopes, wantScope) {
+			t.Fatalf("expected scope %q in auth URL scopes %v", wantScope, gotScopes)
+		}
+	}
+
+	st, err := c.CompleteCallback(ctx, "c1", u.Query().Get("state"))
+	if err != nil {
+		t.Fatalf("CompleteCallback failed: %v", err)
+	}
+	if !st.LibraryEnabled || len(st.Scopes) != 8 {
+		t.Fatalf("expected LibraryEnabled=true with 8 scopes, got %+v", st)
+	}
+
+	// Reload client from disk and confirm scope persistence & LibraryEnabled.
+	cReloaded := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		TokenFile:       tokenPath,
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if stR := cReloaded.Status(ctx); !stR.LibraryEnabled || len(stR.Scopes) != 8 {
+		t.Fatalf("expected persisted LibraryEnabled=true on reload, got %+v", stR)
+	}
+
+	// Token without library scopes reports LibraryEnabled=false.
+	cLimited := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		RefreshToken:    "ref-old",
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if stLim := cLimited.Status(ctx); stLim.LibraryEnabled {
+		t.Fatalf("expected LibraryEnabled=false when scope is empty, got %+v", stLim)
+	}
+
+	// Populate playlist, track, and album caches.
+	if _, err := c.ListPlaylists(ctx, false); err != nil {
+		t.Fatalf("ListPlaylists failed: %v", err)
+	}
+	tracks, err := c.ListSavedTracks(ctx, false)
+	if err != nil {
+		t.Fatalf("ListSavedTracks failed: %v", err)
+	}
+	if len(tracks) != 2 || tracks[0].Name != "Track 1" || tracks[1].Name != "Track 2" {
+		t.Fatalf("unexpected tracks: %+v", tracks)
+	}
+	albums, err := c.ListSavedAlbums(ctx, false)
+	if err != nil {
+		t.Fatalf("ListSavedAlbums failed: %v", err)
+	}
+	if len(albums) != 2 || albums[0].Name != "Album 1" || albums[1].TrackCount != 5 {
+		t.Fatalf("unexpected albums: %+v", albums)
+	}
+
+	// Second calls hit caches.
+	if _, err := c.ListSavedTracks(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListSavedAlbums(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if tracksCalls.Load() != 2 || albumsCalls.Load() != 2 {
+		t.Fatalf("expected cached tracks/albums (2 page calls each), got tracks=%d albums=%d", tracksCalls.Load(), albumsCalls.Load())
+	}
+
+	// SaveToLibrary triggers 401 refresh retry, sends PUT with query param uris, and invalidates caches.
+	saved, err := c.SaveToLibrary(ctx, []string{"https://open.spotify.com/track/T1?si=1", "spotify:track:T1", "spotify:album:A1"})
+	if err != nil {
+		t.Fatalf("SaveToLibrary failed: %v", err)
+	}
+	if !slices.Equal(saved, []string{"spotify:track:T1", "spotify:album:A1"}) {
+		t.Fatalf("unexpected saved normalized URIs: %v", saved)
+	}
+	if lastLibraryMethod != http.MethodPut || lastLibraryURIs != "spotify:track:T1,spotify:album:A1" || libraryPUTCount.Load() != 1 {
+		t.Fatalf("unexpected PUT /v1/me/library request: method=%s uris=%q count=%d", lastLibraryMethod, lastLibraryURIs, libraryPUTCount.Load())
+	}
+
+	// Verify caches were invalidated by SaveToLibrary.
+	if _, err := c.ListPlaylists(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListSavedTracks(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListSavedAlbums(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if playlistCalls.Load() != 2 || tracksCalls.Load() != 4 || albumsCalls.Load() != 4 {
+		t.Fatalf("expected all caches invalidated after SaveToLibrary, got playlists=%d tracks=%d albums=%d",
+			playlistCalls.Load(), tracksCalls.Load(), albumsCalls.Load())
+	}
+
+	// CheckLibrary queries /v1/me/library/contains and maps booleans by normalized URI.
+	contains, err := c.CheckLibrary(ctx, []string{"spotify:track:T1", "spotify:album:A2"})
+	if err != nil {
+		t.Fatalf("CheckLibrary failed: %v", err)
+	}
+	if lastContainsURIs != "spotify:track:T1,spotify:album:A2" || !contains["spotify:track:T1"] || contains["spotify:album:A2"] {
+		t.Fatalf("unexpected CheckLibrary result: uris=%q map=%+v", lastContainsURIs, contains)
+	}
+
+	// RemoveFromLibrary sends DELETE and invalidates caches.
+	removed, err := c.RemoveFromLibrary(ctx, []string{"spotify:playlist:P1"})
+	if err != nil {
+		t.Fatalf("RemoveFromLibrary failed: %v", err)
+	}
+	if !slices.Equal(removed, []string{"spotify:playlist:P1"}) || lastLibraryMethod != http.MethodDelete || libraryDELCount.Load() != 1 {
+		t.Fatalf("unexpected RemoveFromLibrary result: removed=%v method=%s count=%d", removed, lastLibraryMethod, libraryDELCount.Load())
+	}
+
+	// Validation errors: empty, invalid URI, >40 URIs.
+	if _, err := c.SaveToLibrary(ctx, nil); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for empty URIs, got %v", err)
+	}
+	if _, err := c.SaveToLibrary(ctx, []string{"not-a-uri"}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for invalid URI, got %v", err)
+	}
+	tooMany := make([]string, 41)
+	for i := range tooMany {
+		tooMany[i] = "spotify:track:TrackID" + string(rune('A'+(i%26))) + string(rune('0'+(i%10)))
+	}
+	if _, err := c.CheckLibrary(ctx, tooMany); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for >40 URIs, got %v", err)
 	}
 }

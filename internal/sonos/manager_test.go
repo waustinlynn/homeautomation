@@ -223,6 +223,14 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 		sp.playState = "STOPPED"
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Stop", "")
 
+	case strings.Contains(soapAction, "#Next"):
+		sp.actions = append(sp.actions, "Next")
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Next", "")
+
+	case strings.Contains(soapAction, "#Previous"):
+		sp.actions = append(sp.actions, "Previous")
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Previous", "")
+
 	case strings.Contains(soapAction, "#BecomeCoordinatorOfStandaloneGroup"):
 		sp.actions = append(sp.actions, "BecomeCoordinatorOfStandaloneGroup")
 		sp.coordID = sp.id
@@ -398,6 +406,29 @@ func TestManager_PartialBrowseFailureAndVolumeControl(t *testing.T) {
 	}
 	if err := mgr.ControlPlayback(ctx, "RINCON_KITCHEN01400", "pause"); err != nil {
 		t.Fatalf("ControlPlayback pause failed: %v", err)
+	}
+	if err := mgr.ControlPlayback(ctx, "RINCON_KITCHEN01400", "next"); err != nil {
+		t.Fatalf("ControlPlayback next failed: %v", err)
+	}
+	if err := mgr.ControlPlayback(ctx, "RINCON_KITCHEN01400", "previous"); err != nil {
+		t.Fatalf("ControlPlayback previous failed: %v", err)
+	}
+	if err := mgr.ControlPlayback(ctx, "RINCON_KITCHEN01400", "prev"); err != nil {
+		t.Fatalf("ControlPlayback prev failed: %v", err)
+	}
+	if err := mgr.ControlPlayback(ctx, "RINCON_KITCHEN01400", "bogus"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for bogus action, got %v", err)
+	}
+
+	lan.mu.Lock()
+	livingActions := slices.Clone(lan.speakers["RINCON_LIVING01400"].actions)
+	kitchenActions := slices.Clone(lan.speakers["RINCON_KITCHEN01400"].actions)
+	lan.mu.Unlock()
+	if !slices.Equal(livingActions, []string{"Pause", "Next", "Previous", "Previous"}) {
+		t.Errorf("expected Pause/Next/Previous/Previous routed to coordinator Living Room, got %v", livingActions)
+	}
+	if !slices.Equal(kitchenActions, []string{"SetVolume:55"}) {
+		t.Errorf("expected only SetVolume on slave Kitchen, got %v", kitchenActions)
 	}
 }
 

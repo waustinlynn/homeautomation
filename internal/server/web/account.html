@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Account · Home Automation</title>
+  <link rel="stylesheet" href="/static/style.css?v={{.Commit}}">
+</head>
+<body>
+  <main class="container">
+    <header>
+      <div class="header-left">
+        <h1>Home Automation</h1>
+        <nav class="top-nav" aria-label="Primary">
+          <a href="/" class="nav-link">Dashboard</a>
+          <a href="/account" class="nav-link active">Account</a>
+        </nav>
+      </div>
+      <div class="badge" id="status-badge">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">Online</span>
+      </div>
+    </header>
+
+    <section class="card" id="account-spotify-card">
+      <div class="card-header">
+        <div class="card-title-row">
+          <h2>Spotify Account</h2>
+          <span class="pill muted" id="account-spotify-status-pill">Checking…</span>
+        </div>
+      </div>
+      <div class="toast hidden" id="account-spotify-toast" role="status" aria-live="polite"></div>
+      <div id="account-spotify-content">
+        <div class="empty-state"><p>Loading Spotify account status…</p></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>System</h2>
+      </div>
+      <dl>
+        <div>
+          <dt>Host</dt>
+          <dd>{{.Hostname}}</dd>
+        </div>
+        <div>
+          <dt>Version</dt>
+          <dd>{{.Version}}</dd>
+        </div>
+        <div>
+          <dt>Commit</dt>
+          <dd><code>{{.Commit}}</code></dd>
+        </div>
+        <div>
+          <dt>Started</dt>
+          <dd>{{.StartedAt}}</dd>
+        </div>
+      </dl>
+    </section>
+  </main>
+
+  <script src="/static/account.js?v={{.Commit}}" defer></script>
+</body>
+</html>

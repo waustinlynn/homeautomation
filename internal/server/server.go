@@ -14,6 +14,7 @@ import (
 var webFS embed.FS
 
 var indexTmpl = template.Must(template.ParseFS(webFS, "web/index.html"))
+var accountTmpl = template.Must(template.ParseFS(webFS, "web/account.html"))
 
 // BuildInfo describes the running server instance rendered on the UI and health endpoint.
 type BuildInfo struct {
@@ -54,25 +55,12 @@ func NewHandler(info BuildInfo, sonosSvc SonosService, spotifySvc SpotifyService
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		var buf bytes.Buffer
-		data := indexData{
-			Hostname:  info.Hostname,
-			Version:   info.Version,
-			Commit:    info.Commit,
-			StartedAt: info.StartedAt.UTC().Format(time.RFC3339),
-		}
-		if err := indexTmpl.Execute(&buf, data); err != nil {
-			logger.Error("render index template", "error", err)
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = buf.WriteTo(w)
-	})
+	mux.HandleFunc("GET /{$}", renderPage(indexTmpl, info, logger))
+	mux.HandleFunc("GET /account", renderPage(accountTmpl, info, logger))
 
 	mux.HandleFunc("GET /static/style.css", serveStaticFile("web/style.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /static/app.js", serveStaticFile("web/app.js", "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /static/account.js", serveStaticFile("web/account.js", "application/javascript; charset=utf-8"))
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		resp := healthResponse{
@@ -106,6 +94,25 @@ func NewHandler(info BuildInfo, sonosSvc SonosService, spotifySvc SpotifyService
 			"remote", r.RemoteAddr,
 		)
 	})
+}
+
+func renderPage(tmpl *template.Template, info BuildInfo, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var buf bytes.Buffer
+		data := indexData{
+			Hostname:  info.Hostname,
+			Version:   info.Version,
+			Commit:    info.Commit,
+			StartedAt: info.StartedAt.UTC().Format(time.RFC3339),
+		}
+		if err := tmpl.Execute(&buf, data); err != nil {
+			logger.Error("render page template", "template", tmpl.Name(), "error", err)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = buf.WriteTo(w)
+	}
 }
 
 func serveStaticFile(fsPath, contentType string) http.HandlerFunc {

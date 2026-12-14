@@ -9,7 +9,13 @@
 <body>
   <main class="container">
     <header>
-      <h1>Home Automation</h1>
+      <div class="header-left">
+        <h1>Home Automation</h1>
+        <nav class="top-nav" aria-label="Primary">
+          <a href="/" class="nav-link active">Dashboard</a>
+          <a href="/account" class="nav-link">Account</a>
+        </nav>
+      </div>
       <div class="badge" id="status-badge">
         <span class="dot" id="status-dot"></span>
         <span id="status-text">Online</span>
@@ -46,7 +52,6 @@
               <option value="">Loading speakers…</option>
             </select>
           </div>
-          <button type="button" class="btn-sm hidden" id="btn-spotify-disconnect">Disconnect</button>
         </div>
       </div>
       <div class="toast hidden" id="spotify-toast" role="status" aria-live="polite"></div>
