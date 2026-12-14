@@ -486,6 +486,88 @@ input[type="search"]:focus {
   text-overflow: ellipsis;
 }
 
+.pill.spotify {
+  background: rgba(29, 185, 84, 0.16);
+  color: #4ade80;
+}
+
+.spotify-header-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.spotify-search-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+.spotify-search-form input[type="search"] {
+  flex: 1 1 220px;
+}
+
+.spotify-manual-auth {
+  margin-top: 0.85rem;
+  padding: 0.85rem 1rem;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 0.55rem;
+  text-align: left;
+  width: 100%;
+}
+
+.spotify-manual-auth label {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.spotify-manual-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.spotify-manual-row input[type="text"],
+input[type="url"] {
+  flex: 1 1 260px;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.38rem 0.6rem;
+}
+
+.spotify-manual-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.spotify-manual-row input[readonly] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.spotify-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.hidden {
+  display: none !important;
+}
+
 .empty-state {
   background: var(--bg);
   border: 1px dashed var(--border);

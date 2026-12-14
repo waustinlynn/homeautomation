@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/waustinlynn/homeautomation/internal/sonos"
+	"github.com/waustinlynn/homeautomation/internal/spotify"
 )
 
 type stubSonosService struct {
@@ -22,19 +23,23 @@ type stubSonosService struct {
 	stations    []sonos.Station
 	stationsErr error
 
-	playErr     error
-	playbackErr error
-	volumeErr   error
-	joinErr     error
-	ungroupErr  error
-	setGroupErr error
+	playErr        error
+	playSpotifyErr error
+	playbackErr    error
+	volumeErr      error
+	joinErr        error
+	ungroupErr     error
+	setGroupErr    error
 
-	lastSpeakerID string
-	lastStationID string
-	lastAction    string
-	lastVolume    int
-	lastCoordID   string
-	lastMembers   []string
+	lastSpeakerID    string
+	lastStationID    string
+	lastSpotifyURI   string
+	lastSpotifyTitle string
+	lastQueueOnly    bool
+	lastAction       string
+	lastVolume       int
+	lastCoordID      string
+	lastMembers      []string
 }
 
 func (s *stubSonosService) GetState(_ context.Context, _ bool) (sonos.State, error) {
@@ -49,6 +54,14 @@ func (s *stubSonosService) PlayStation(_ context.Context, speakerID, stationID s
 	s.lastSpeakerID = speakerID
 	s.lastStationID = stationID
 	return s.playErr
+}
+
+func (s *stubSonosService) PlaySpotify(_ context.Context, speakerID, spotifyURI, title string, queueOnly bool) error {
+	s.lastSpeakerID = speakerID
+	s.lastSpotifyURI = spotifyURI
+	s.lastSpotifyTitle = title
+	s.lastQueueOnly = queueOnly
+	return s.playSpotifyErr
 }
 
 func (s *stubSonosService) ControlPlayback(_ context.Context, speakerID, action string) error {
@@ -80,7 +93,62 @@ func (s *stubSonosService) SetGroup(_ context.Context, coordinatorID string, mem
 	return s.state, s.setGroupErr
 }
 
-func newTestHandlerWithSonos(svc SonosService) http.Handler {
+type stubSpotifyService struct {
+	status      spotify.Status
+	authURL     string
+	redirectURI string
+	authErr     error
+	completeErr error
+	playlists   []spotify.Item
+	playlistErr error
+	searchRes   []spotify.Item
+	searchErr   error
+
+	lastCode        string
+	lastState       string
+	lastCallbackURL string
+	lastSearchQ     string
+	lastSearchType  string
+	disconnected    bool
+}
+
+func (s *stubSpotifyService) Status(_ context.Context) spotify.Status {
+	return s.status
+}
+
+func (s *stubSpotifyService) StartAuth() (string, string, error) {
+	return s.authURL, s.redirectURI, s.authErr
+}
+
+func (s *stubSpotifyService) CompleteCallback(_ context.Context, code, state string) (spotify.Status, error) {
+	s.lastCode = code
+	s.lastState = state
+	return s.status, s.completeErr
+}
+
+func (s *stubSpotifyService) CompleteFromURL(_ context.Context, rawURL string) (spotify.Status, error) {
+	s.lastCallbackURL = rawURL
+	return s.status, s.completeErr
+}
+
+func (s *stubSpotifyService) Disconnect() spotify.Status {
+	s.disconnected = true
+	st := s.status
+	st.Connected = false
+	return st
+}
+
+func (s *stubSpotifyService) ListPlaylists(_ context.Context, _ bool) ([]spotify.Item, error) {
+	return s.playlists, s.playlistErr
+}
+
+func (s *stubSpotifyService) Search(_ context.Context, query, itemType string) ([]spotify.Item, error) {
+	s.lastSearchQ = query
+	s.lastSearchType = itemType
+	return s.searchRes, s.searchErr
+}
+
+func newTestHandlerWithServices(sonosSvc SonosService, spotifySvc SpotifyService) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	info := BuildInfo{
 		Version:   "v0.1.0",
@@ -88,11 +156,15 @@ func newTestHandlerWithSonos(svc SonosService) http.Handler {
 		StartedAt: time.Now().Add(-5 * time.Second),
 		Hostname:  "pi5-test",
 	}
-	return NewHandler(info, svc, logger)
+	return NewHandler(info, sonosSvc, spotifySvc, logger)
+}
+
+func newTestHandlerWithSonos(svc SonosService) http.Handler {
+	return newTestHandlerWithServices(svc, nil)
 }
 
 func newTestHandler() http.Handler {
-	return newTestHandlerWithSonos(nil)
+	return newTestHandlerWithServices(nil, nil)
 }
 
 func TestGetIndex(t *testing.T) {
@@ -110,7 +182,7 @@ func TestGetIndex(t *testing.T) {
 		t.Fatalf("expected text/html content type, got %q", ct)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"Home Automation", "v0.1.0", "pi5-test", "abc1234", "Sonos Speakers", "Sonos Stations"} {
+	for _, want := range []string{"Home Automation", "v0.1.0", "pi5-test", "abc1234", "Sonos Speakers", "Spotify", "Sonos Stations"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected body to contain %q", want)
 		}
@@ -335,5 +407,151 @@ func TestSonosAPIErrorMappingAndEmptyState(t *testing.T) {
 	hNil.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sonos/state", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when service is nil, got %d", rec.Code)
+	}
+}
+
+func TestSpotifyAPIEndpoints(t *testing.T) {
+	sonosSvc := &stubSonosService{}
+	spotSvc := &stubSpotifyService{
+		status: spotify.Status{
+			Configured:     true,
+			Connected:      true,
+			UserName:       "Austin",
+			RedirectURI:    "http://127.0.0.1:8080/api/spotify/callback",
+			TokenPersisted: true,
+			AuthMode:       "secret",
+		},
+		authURL:     "https://accounts.spotify.com/authorize?state=abc",
+		redirectURI: "http://127.0.0.1:8080/api/spotify/callback",
+		playlists:   []spotify.Item{{ID: "p1", Type: "playlist", URI: "spotify:playlist:P1", Name: "Mix"}},
+		searchRes:   []spotify.Item{{ID: "t1", Type: "track", URI: "spotify:track:T1", Name: "Song"}},
+	}
+	h := newTestHandlerWithServices(sonosSvc, spotSvc)
+
+	// GET status
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/status", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"user_name":"Austin"`) {
+		t.Fatalf("GET spotify status failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// GET auth-url
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/auth-url", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"auth_url"`) {
+		t.Fatalf("GET auth-url failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// GET callback success redirects
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/callback?code=c1&state=s1", nil))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?spotify=connected" || spotSvc.lastCode != "c1" || spotSvc.lastState != "s1" {
+		t.Fatalf("GET callback failed: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// GET callback with error redirects with spotify_error
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/callback?error=access_denied", nil))
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/?spotify_error=") {
+		t.Fatalf("GET callback error redirect failed: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// POST complete with callback_url
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/complete",
+		bytes.NewBufferString(`{"callback_url":"http://127.0.0.1:8080/api/spotify/callback?code=c2&state=s2"}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(spotSvc.lastCallbackURL, "code=c2") {
+		t.Fatalf("POST complete failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// GET playlists & search
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/playlists", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spotify:playlist:P1"`) {
+		t.Fatalf("GET playlists failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/search?q=weezer&type=track", nil))
+	if rec.Code != http.StatusOK || spotSvc.lastSearchQ != "weezer" || spotSvc.lastSearchType != "track" {
+		t.Fatalf("GET search failed: code=%d q=%q type=%q", rec.Code, spotSvc.lastSearchQ, spotSvc.lastSearchType)
+	}
+
+	// POST play (play & queue modes, plus invalid mode -> 400)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:playlist:P1","title":"Mix","mode":"play"}`)))
+	if rec.Code != http.StatusOK || sonosSvc.lastQueueOnly || sonosSvc.lastSpotifyURI != "spotify:playlist:P1" {
+		t.Fatalf("POST play failed: code=%d queueOnly=%v", rec.Code, sonosSvc.lastQueueOnly)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:track:T1","title":"Song","mode":"queue"}`)))
+	if rec.Code != http.StatusOK || !sonosSvc.lastQueueOnly || sonosSvc.lastSpotifyURI != "spotify:track:T1" {
+		t.Fatalf("POST queue failed: code=%d queueOnly=%v", rec.Code, sonosSvc.lastQueueOnly)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:track:T1","mode":"shuffle"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid mode, got %d", rec.Code)
+	}
+
+	// POST disconnect
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/disconnect", nil))
+	if rec.Code != http.StatusOK || !spotSvc.disconnected {
+		t.Fatalf("POST disconnect failed: code=%d", rec.Code)
+	}
+}
+
+func TestSpotifyAPIErrorMapping(t *testing.T) {
+	spotSvc := &stubSpotifyService{
+		authErr:     spotify.ErrNotConfigured,
+		completeErr: spotify.ErrInvalidArgument,
+		playlistErr: spotify.ErrNotConnected,
+		searchErr:   &spotify.APIError{StatusCode: http.StatusTooManyRequests, Message: "rate limit"},
+	}
+	h := newTestHandlerWithServices(&stubSonosService{}, spotSvc)
+
+	cases := []struct {
+		method string
+		path   string
+		body   string
+		want   int
+	}{
+		{http.MethodGet, "/api/spotify/auth-url", "", http.StatusServiceUnavailable},
+		{http.MethodPost, "/api/spotify/complete", `{"code":"c","state":"bad"}`, http.StatusBadRequest},
+		{http.MethodGet, "/api/spotify/playlists", "", http.StatusUnauthorized},
+		{http.MethodGet, "/api/spotify/search?q=test", "", http.StatusTooManyRequests},
+	}
+	for _, tc := range cases {
+		var rBody io.Reader
+		if tc.body != "" {
+			rBody = bytes.NewBufferString(tc.body)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, rBody))
+		if rec.Code != tc.want {
+			t.Errorf("%s %s expected status %d, got %d body=%s", tc.method, tc.path, tc.want, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 502 upstream API error
+	spotSvc.searchErr = &spotify.APIError{StatusCode: http.StatusInternalServerError, Message: "upstream down"}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/search?q=test", nil))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 for 500 upstream API error, got %d", rec.Code)
+	}
+
+	// nil service -> 503
+	hNil := newTestHandler()
+	rec = httptest.NewRecorder()
+	hNil.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/status", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when spotify service is nil, got %d", rec.Code)
 	}
 }

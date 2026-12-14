@@ -16,6 +16,7 @@ type SonosService interface {
 	GetState(ctx context.Context, forceDiscover bool) (sonos.State, error)
 	ListStations(ctx context.Context, forceRefresh bool) ([]sonos.Station, error)
 	PlayStation(ctx context.Context, speakerID, stationID string) error
+	PlaySpotify(ctx context.Context, speakerID, spotifyURI, title string, queueOnly bool) error
 	ControlPlayback(ctx context.Context, speakerID, action string) error
 	SetVolume(ctx context.Context, speakerID string, volume int) error
 	JoinGroup(ctx context.Context, speakerID, targetID string) (sonos.State, error)

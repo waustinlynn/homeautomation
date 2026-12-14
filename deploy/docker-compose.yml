@@ -6,9 +6,12 @@ services:
     network_mode: host
     environment:
       - PORT=80
+      - SPOTIFY_TOKEN_FILE=/data/spotify-token.json
     env_file:
       - path: .env
         required: false
+    volumes:
+      - ./data:/data
     read_only: true
     cap_drop:
       - ALL

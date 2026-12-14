@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/waustinlynn/homeautomation/internal/server"
 	"github.com/waustinlynn/homeautomation/internal/sonos"
+	"github.com/waustinlynn/homeautomation/internal/spotify"
 )
 
 var (
@@ -44,9 +46,31 @@ func main() {
 			seedIPs = append(seedIPs, trimmed)
 		}
 	}
+	sonosSpotifySID := parseOptionalIntEnv("SONOS_SPOTIFY_SID", logger)
+	sonosSpotifySN := parseOptionalIntEnv("SONOS_SPOTIFY_SN", logger)
+
 	sonosMgr := sonos.NewManager(sonos.Config{
-		SeedIPs: seedIPs,
-		Logger:  logger,
+		SeedIPs:    seedIPs,
+		SpotifySID: sonosSpotifySID,
+		SpotifySN:  sonosSpotifySN,
+		Logger:     logger,
+	})
+
+	redirectURI := strings.TrimSpace(os.Getenv("SPOTIFY_REDIRECT_URI"))
+	if redirectURI == "" {
+		redirectURI = "http://127.0.0.1:" + port + "/api/spotify/callback"
+	}
+	tokenFile := strings.TrimSpace(os.Getenv("SPOTIFY_TOKEN_FILE"))
+	if tokenFile == "" {
+		tokenFile = ".spotify-token.json"
+	}
+	spotifyClient := spotify.NewClient(spotify.Config{
+		ClientID:     os.Getenv("SPOTIFY_CLIENT_ID"),
+		ClientSecret: os.Getenv("SPOTIFY_CLIENT_SECRET"),
+		RedirectURI:  redirectURI,
+		RefreshToken: os.Getenv("SPOTIFY_REFRESH_TOKEN"),
+		TokenFile:    tokenFile,
+		Logger:       logger,
 	})
 
 	addr := net.JoinHostPort(host, port)
@@ -57,7 +81,7 @@ func main() {
 		Hostname:  hostname,
 	}
 
-	srv := server.NewServer(addr, info, sonosMgr, logger)
+	srv := server.NewServer(addr, info, sonosMgr, spotifyClient, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -92,4 +116,17 @@ func main() {
 		}
 		logger.Info("server stopped")
 	}
+}
+
+func parseOptionalIntEnv(name string, logger *slog.Logger) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		logger.Warn("ignoring invalid integer env var", "name", name, "value", raw)
+		return 0
+	}
+	return v
 }

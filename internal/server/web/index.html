@@ -33,6 +33,28 @@
       </div>
     </section>
 
+    <section class="card" id="spotify-card">
+      <div class="card-header">
+        <div class="card-title-row">
+          <h2>Spotify</h2>
+          <span class="pill muted" id="spotify-status-pill">Checking…</span>
+        </div>
+        <div class="spotify-header-right">
+          <div class="target-bar">
+            <label for="spotify-target-select">Play on:</label>
+            <select id="spotify-target-select" disabled>
+              <option value="">Loading speakers…</option>
+            </select>
+          </div>
+          <button type="button" class="btn-sm hidden" id="btn-spotify-disconnect">Disconnect</button>
+        </div>
+      </div>
+      <div class="toast hidden" id="spotify-toast" role="status" aria-live="polite"></div>
+      <div id="spotify-content">
+        <div class="empty-state"><p>Loading Spotify status…</p></div>
+      </div>
+    </section>
+
     <section class="card" id="sonos-stations-card">
       <div class="card-header">
         <div class="card-title-row">
@@ -92,13 +114,6 @@
         <h2>Upcoming Integrations</h2>
       </div>
       <div class="grid">
-        <div class="integration">
-          <div class="integration-head">
-            <span>Spotify</span>
-            <span class="pill">Planned</span>
-          </div>
-          <p>Browse playlists and queue music directly to selected Sonos groups.</p>
-        </div>
         <div class="integration">
           <div class="integration-head">
             <span>Smart Devices</span>

@@ -68,7 +68,10 @@ Use plain `KEY=VALUE` lines (no `export` keyword, and avoid quotes unless a valu
 
 ```env
 SPOTIFY_CLIENT_ID=...
+# Optional (recommended for Authorization Code flow; leave unset for PKCE):
 SPOTIFY_CLIENT_SECRET=...
+# Optional (defaults to http://127.0.0.1:<PORT>/api/spotify/callback):
+# SPOTIFY_REDIRECT_URI=http://127.0.0.1:80/api/spotify/callback
 # Optional comma-separated Sonos speaker IPs if UDP multicast discovery is blocked:
 # SONOS_SPEAKER_IPS=192.168.1.50
 ```
@@ -86,6 +89,18 @@ The server discovers Sonos speakers directly on your LAN via SSDP multicast (`ne
 - **Stations:** Populated from your **Sonos Favorites** (`FV:2`) and **My Radio Stations** (`R:0/0`) saved in the Sonos app.
 - **Speaker & Group Control:** Select any speaker or group as the playback target, trigger stations, control play/pause/stop and per-speaker volume, and group or ungroup rooms.
 - **Multicast Fallback:** If UDP multicast (`239.255.255.250:1900`) is blocked across subnets/VLANs, set `SONOS_SPEAKER_IPS=192.168.1.50` (one or more comma-separated speaker IPs) in `/opt/homeautomation/.env` or your local environment.
+
+## Spotify Integration
+
+Browse your **My Playlists** and search Spotify playlists, albums, and tracks (`limit=10` per search), then **Play** or **Queue** them directly on any Sonos speaker or group via local UPnP:
+
+1. **Spotify App Setup:** In the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), create an app using a **Spotify Premium** account (required by Spotify Web API rules) and add the exact loopback Redirect URI matching your server port:
+   - Raspberry Pi (`PORT=80`): `http://127.0.0.1:80/api/spotify/callback`
+   - Local dev (`PORT=8080`): `http://127.0.0.1:8080/api/spotify/callback`
+   *(Note: Spotify rejects `localhost` and plain `http://` LAN IPs—always use `127.0.0.1` with an explicit port.)*
+2. **Server Env Vars:** Set `SPOTIFY_CLIENT_ID` (and optionally `SPOTIFY_CLIENT_SECRET` for standard Auth Code flow; if omitted, PKCE is used automatically) in `/opt/homeautomation/.env` or your shell environment.
+3. **Connecting from Another Device on Your LAN:** Click **Connect Spotify** in the UI. When accessing the dashboard from `http://raspberrypi.local` or a LAN IP, approve access in the Spotify tab, then copy the final redirected `http://127.0.0.1:...` URL from your browser's address bar and paste it into **Complete Login**. The server persists the refresh token to `/opt/homeautomation/data/spotify-token.json` (`0600`) across container restarts (or you can pre-seed `SPOTIFY_REFRESH_TOKEN` in `.env`).
+4. **Sonos Playback Requirement:** Link your Spotify account inside the official Sonos mobile/desktop app so speakers can resolve `x-sonos-spotify` / `x-rincon-cpcontainer` URIs. The server auto-detects Sonos's Spotify service ID (`sid`) and account serial (`sn`) from Sonos Favorites when available (falling back to `sid=9` / `sid=12`), or you can pin them with `SONOS_SPOTIFY_SID` and `SONOS_SPOTIFY_SN`.
 
 ## Accessing on Your Home Network
 

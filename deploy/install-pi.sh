@@ -19,7 +19,8 @@ if [[ -n "${SUDO_USER:-}" ]] && id "${SUDO_USER}" >/dev/null 2>&1; then
   usermod -aG docker "${SUDO_USER}" || true
 fi
 
-mkdir -p "${APP_DIR}"
+mkdir -p "${APP_DIR}" "${APP_DIR}/data"
+chmod 0700 "${APP_DIR}/data"
 install -m 0644 "${SCRIPT_DIR}/docker-compose.yml" "${APP_DIR}/docker-compose.yml"
 
 install -m 0644 "${SCRIPT_DIR}/systemd/homeautomation-update.service" /etc/systemd/system/homeautomation-update.service

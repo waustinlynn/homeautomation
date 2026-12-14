@@ -19,6 +19,8 @@ type Config struct {
 	HTTPTimeout     time.Duration
 	StationCacheTTL time.Duration
 	SettleDelay     time.Duration
+	SpotifySID      int
+	SpotifySN       int
 	HTTPClient      *http.Client
 	DiscoverFunc    func(context.Context) ([]string, error)
 	Logger          *slog.Logger
@@ -34,6 +36,7 @@ type Manager struct {
 	knownAddrs    []string
 	stationsCache []Station
 	stationsAt    time.Time
+	spotifyAcct   *spotifyAccount
 }
 
 // NewManager creates a Sonos Manager with sensible defaults for LAN operation.
@@ -181,7 +184,10 @@ func (m *Manager) PlayStation(ctx context.Context, speakerID, stationID string) 
 		}
 		return err
 	}
-	return playAVTransport(ctx, m.client, addr)
+	if err := playAVTransport(ctx, m.client, addr); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) playViaQueue(ctx context.Context, addr, coordinatorID string, station Station) error {
@@ -194,7 +200,125 @@ func (m *Manager) playViaQueue(ctx context.Context, addr, coordinatorID string, 
 	if err := setAVTransportURI(ctx, m.client, addr, "x-rincon-queue:"+coordinatorID+"#0", ""); err != nil {
 		return err
 	}
+	if err := playAVTransport(ctx, m.client, addr); err != nil {
+		return err
+	}
+	return nil
+}
+
+// PlaySpotify plays or queues a Spotify playlist, album, or track on the group containing speakerID.
+func (m *Manager) PlaySpotify(ctx context.Context, speakerID, spotifyURI, title string, queueOnly bool) error {
+	if strings.TrimSpace(speakerID) == "" {
+		return fmt.Errorf("%w: speaker_id is required", ErrInvalidArgument)
+	}
+	ref, err := ParseSpotifyURI(spotifyURI)
+	if err != nil {
+		return err
+	}
+
+	speakers, _, _, err := m.fetchTopology(ctx, false)
+	if err != nil {
+		return err
+	}
+	coord, err := resolveCoordinator(speakers, speakerID)
+	if err != nil {
+		return err
+	}
+	addr := coord.Addr()
+
+	candidates := m.spotifyAccountCandidates(ctx, addr)
+	if !queueOnly {
+		if err := removeAllTracksFromQueue(ctx, m.client, addr); err != nil {
+			return err
+		}
+	}
+
+	var workingAcct *spotifyAccount
+	var lastErr error
+	for _, acct := range candidates {
+		uri, metadata := buildSonosSpotifyMedia(ref, title, acct)
+		if err := addURIToQueue(ctx, m.client, addr, uri, metadata); err != nil {
+			var soapErr *SOAPError
+			if errors.As(err, &soapErr) {
+				lastErr = err
+				continue
+			}
+			return err
+		}
+		acctCopy := acct
+		workingAcct = &acctCopy
+		break
+	}
+	if workingAcct == nil {
+		return lastErr
+	}
+
+	m.mu.Lock()
+	m.spotifyAcct = workingAcct
+	m.mu.Unlock()
+
+	if queueOnly {
+		return nil
+	}
+
+	if err := setAVTransportURI(ctx, m.client, addr, "x-rincon-queue:"+coord.ID+"#0", ""); err != nil {
+		return err
+	}
 	return playAVTransport(ctx, m.client, addr)
+}
+
+func (m *Manager) spotifyAccountCandidates(ctx context.Context, addr string) []spotifyAccount {
+	var candidates []spotifyAccount
+	addCandidate := func(acct spotifyAccount) {
+		if acct.SID <= 0 {
+			return
+		}
+		if strings.TrimSpace(acct.Desc) == "" {
+			acct.Desc = spotifyServiceDesc(acct.SID)
+		}
+		for _, existing := range candidates {
+			if existing.SID == acct.SID && existing.SN == acct.SN {
+				return
+			}
+		}
+		candidates = append(candidates, acct)
+	}
+
+	if m.cfg.SpotifySID > 0 {
+		sn := m.cfg.SpotifySN
+		if sn < 0 {
+			sn = 0
+		}
+		addCandidate(spotifyAccount{
+			SID:  m.cfg.SpotifySID,
+			SN:   sn,
+			Desc: spotifyServiceDesc(m.cfg.SpotifySID),
+		})
+	}
+
+	m.mu.RLock()
+	cachedAcct := m.spotifyAcct
+	cachedStations := slices.Clone(m.stationsCache)
+	m.mu.RUnlock()
+
+	if cachedAcct != nil {
+		addCandidate(*cachedAcct)
+	}
+
+	if detected, ok := detectSpotifyAccountFromStations(cachedStations); ok {
+		addCandidate(detected)
+	} else if len(cachedStations) == 0 && len(candidates) == 0 {
+		// Best-effort single browse of Sonos Favorites to pick up local Spotify sid/sn if linked.
+		if favs, err := m.browseAllStations(ctx, addr, "FV:2", "favorite", "http://"+addr); err == nil {
+			if detected, ok := detectSpotifyAccountFromStations(favs); ok {
+				addCandidate(detected)
+			}
+		}
+	}
+
+	addCandidate(spotifyAccount{SID: 9, SN: 0, Desc: spotifyServiceDesc(9)})
+	addCandidate(spotifyAccount{SID: 12, SN: 0, Desc: spotifyServiceDesc(12)})
+	return candidates
 }
 
 // ControlPlayback sends play, pause, or stop to the coordinator of speakerID's group.
