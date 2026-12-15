@@ -116,7 +116,7 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 
 	mux.HandleFunc("GET /api/spotify/callback", func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			http.Redirect(w, r, "/spotify?spotify_error="+url.QueryEscape("spotify service is unavailable"), http.StatusFound)
+			http.Redirect(w, r, "/?spotify_error="+url.QueryEscape("spotify service is unavailable"), http.StatusFound)
 			return
 		}
 		q := r.URL.Query()
@@ -125,15 +125,15 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 			if desc := strings.TrimSpace(q.Get("error_description")); desc != "" {
 				msg = desc
 			}
-			http.Redirect(w, r, "/spotify?spotify_error="+url.QueryEscape(msg), http.StatusFound)
+			http.Redirect(w, r, "/?spotify_error="+url.QueryEscape(msg), http.StatusFound)
 			return
 		}
 		if _, err := svc.CompleteCallback(r.Context(), q.Get("code"), q.Get("state")); err != nil {
 			logger.Warn("spotify oauth callback failed", "error", err)
-			http.Redirect(w, r, "/spotify?spotify_error="+url.QueryEscape(err.Error()), http.StatusFound)
+			http.Redirect(w, r, "/?spotify_error="+url.QueryEscape(err.Error()), http.StatusFound)
 			return
 		}
-		http.Redirect(w, r, "/spotify?spotify=connected", http.StatusFound)
+		http.Redirect(w, r, "/?spotify=connected", http.StatusFound)
 	})
 
 	mux.HandleFunc("POST /api/spotify/complete", func(w http.ResponseWriter, r *http.Request) {

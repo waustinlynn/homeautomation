@@ -14,8 +14,7 @@ import (
 var webFS embed.FS
 
 var indexTmpl = template.Must(template.ParseFS(webFS, "web/index.html"))
-var spotifyTmpl = template.Must(template.ParseFS(webFS, "web/spotify.html"))
-var accountTmpl = template.Must(template.ParseFS(webFS, "web/account.html"))
+var systemTmpl = template.Must(template.ParseFS(webFS, "web/system.html"))
 
 // BuildInfo describes the running server instance rendered on the UI and health endpoint.
 type BuildInfo struct {
@@ -57,13 +56,21 @@ func NewHandler(info BuildInfo, sonosSvc SonosService, spotifySvc SpotifyService
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", renderPage(indexTmpl, info, logger))
-	mux.HandleFunc("GET /spotify", renderPage(spotifyTmpl, info, logger))
-	mux.HandleFunc("GET /account", renderPage(accountTmpl, info, logger))
+	mux.HandleFunc("GET /system", renderPage(systemTmpl, info, logger))
+	mux.HandleFunc("GET /spotify", func(w http.ResponseWriter, r *http.Request) {
+		target := "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusFound)
+	})
+	mux.HandleFunc("GET /account", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/system", http.StatusFound)
+	})
 
 	mux.HandleFunc("GET /static/style.css", serveStaticFile("web/style.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /static/app.js", serveStaticFile("web/app.js", "application/javascript; charset=utf-8"))
-	mux.HandleFunc("GET /static/spotify.js", serveStaticFile("web/spotify.js", "application/javascript; charset=utf-8"))
-	mux.HandleFunc("GET /static/account.js", serveStaticFile("web/account.js", "application/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /static/system.js", serveStaticFile("web/system.js", "application/javascript; charset=utf-8"))
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		resp := healthResponse{

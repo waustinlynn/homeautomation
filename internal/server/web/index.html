@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Home Automation</title>
+  <title>Music · Home Automation</title>
   <link rel="stylesheet" href="/static/style.css?v={{.Commit}}">
 </head>
 <body>
@@ -12,9 +12,8 @@
       <div class="header-left">
         <h1>Home Automation</h1>
         <nav class="top-nav" aria-label="Primary">
-          <a href="/" class="nav-link active">Dashboard</a>
-          <a href="/spotify" class="nav-link">Spotify</a>
-          <a href="/account" class="nav-link">Account</a>
+          <a href="/" class="nav-link active">Music</a>
+          <a href="/system" class="nav-link">System</a>
         </nav>
       </div>
       <div class="badge" id="status-badge">
@@ -37,6 +36,25 @@
       <div class="toast hidden" id="sonos-toast" role="status" aria-live="polite"></div>
       <div class="groups-list" id="groups-list">
         <div class="empty-state"><p>Discovering Sonos speakers on your LAN…</p></div>
+      </div>
+    </section>
+
+    <section class="card" id="spotify-card">
+      <div class="card-header">
+        <div class="card-title-row">
+          <h2>Spotify</h2>
+          <span class="pill muted" id="spotify-status-pill">Checking…</span>
+        </div>
+        <div class="target-bar">
+          <label for="spotify-target-select">Play on:</label>
+          <select id="spotify-target-select" disabled>
+            <option value="">Loading speakers…</option>
+          </select>
+        </div>
+      </div>
+      <div class="toast hidden" id="spotify-toast" role="status" aria-live="polite"></div>
+      <div id="spotify-content">
+        <div class="empty-state"><p>Loading Spotify status…</p></div>
       </div>
     </section>
 
@@ -67,45 +85,6 @@
 
       <div class="stations-list" id="stations-list">
         <div class="empty-state"><p>Loading Sonos stations…</p></div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-header">
-        <h2>System</h2>
-      </div>
-      <dl>
-        <div>
-          <dt>Host</dt>
-          <dd>{{.Hostname}}</dd>
-        </div>
-        <div>
-          <dt>Version</dt>
-          <dd>{{.Version}}</dd>
-        </div>
-        <div>
-          <dt>Commit</dt>
-          <dd><code>{{.Commit}}</code></dd>
-        </div>
-        <div>
-          <dt>Started</dt>
-          <dd>{{.StartedAt}}</dd>
-        </div>
-      </dl>
-    </section>
-
-    <section class="card">
-      <div class="card-header">
-        <h2>Upcoming Integrations</h2>
-      </div>
-      <div class="grid">
-        <div class="integration">
-          <div class="integration-head">
-            <span>Smart Devices</span>
-            <span class="pill">Planned</span>
-          </div>
-          <p>Unified local control for lights, switches, and sensors.</p>
-        </div>
       </div>
     </section>
   </main>

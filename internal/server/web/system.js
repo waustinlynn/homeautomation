@@ -13,9 +13,9 @@
   var els = {
     statusDot: document.getElementById("status-dot"),
     statusText: document.getElementById("status-text"),
-    spotifyStatusPill: document.getElementById("account-spotify-status-pill"),
-    spotifyToast: document.getElementById("account-spotify-toast"),
-    spotifyContent: document.getElementById("account-spotify-content")
+    spotifyStatusPill: document.getElementById("system-spotify-status-pill"),
+    spotifyToast: document.getElementById("system-spotify-toast"),
+    spotifyContent: document.getElementById("system-spotify-content")
   };
 
   function showToast(msg, kind) {
@@ -175,7 +175,7 @@
       });
   }
 
-  function disconnectSpotify() {
+  function unlinkSpotify() {
     state.disconnecting = true;
     render();
     apiJSON("/api/spotify/disconnect", "POST", {})
@@ -183,10 +183,10 @@
         state.status = status;
         state.authPending = false;
         state.authURL = "";
-        showToast("Disconnected Spotify.", "ok");
+        showToast("Unlinked Spotify.", "ok");
       })
       .catch(function (err) {
-        showToast("Disconnect failed: " + err.message, "err");
+        showToast("Unlink failed: " + err.message, "err");
       })
       .finally(function () {
         state.disconnecting = false;
@@ -443,18 +443,18 @@
       startSpotifyConnect(copyReconnectBtn, false);
     });
 
-    var disconnectBtn = document.createElement("button");
-    disconnectBtn.type = "button";
-    disconnectBtn.className = "btn-danger";
-    disconnectBtn.textContent = state.disconnecting ? "Disconnecting\u2026" : "Disconnect Spotify";
-    disconnectBtn.disabled = state.disconnecting;
-    disconnectBtn.addEventListener("click", function () {
-      disconnectSpotify();
+    var unlinkBtn = document.createElement("button");
+    unlinkBtn.type = "button";
+    unlinkBtn.className = "btn-danger";
+    unlinkBtn.textContent = state.disconnecting ? "Unlinking\u2026" : "Unlink Spotify";
+    unlinkBtn.disabled = state.disconnecting;
+    unlinkBtn.addEventListener("click", function () {
+      unlinkSpotify();
     });
 
     actions.appendChild(reconnectBtn);
     actions.appendChild(copyReconnectBtn);
-    actions.appendChild(disconnectBtn);
+    actions.appendChild(unlinkBtn);
     container.appendChild(actions);
 
     if (state.authPending || state.authURL) {

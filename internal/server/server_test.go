@@ -266,16 +266,19 @@ func TestGetIndex(t *testing.T) {
 		t.Fatalf("expected text/html content type, got %q", ct)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"Home Automation", "v0.1.0", "pi5-test", "abc1234", "Sonos Speakers", "Spotify", "Sonos Stations"} {
+	for _, want := range []string{"Home Automation", "Music", "System", `href="/system"`, "Sonos Speakers", "Spotify", "spotify-target-select", "Sonos Stations", "/static/app.js"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected body to contain %q", want)
 		}
 	}
+	if strings.Contains(body, "System Info") {
+		t.Errorf("did not expect Music page body to contain %q", "System Info")
+	}
 }
 
-func TestGetSpotify(t *testing.T) {
+func TestGetSystem(t *testing.T) {
 	h := newTestHandler()
-	req := httptest.NewRequest(http.MethodGet, "/spotify", nil)
+	req := httptest.NewRequest(http.MethodGet, "/system", nil)
 	rec := httptest.NewRecorder()
 
 	h.ServeHTTP(rec, req)
@@ -288,31 +291,27 @@ func TestGetSpotify(t *testing.T) {
 		t.Fatalf("expected text/html content type, got %q", ct)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"Spotify", "mini-player", "/static/spotify.js"} {
+	for _, want := range []string{"System", "Spotify Account", "System Info", "v0.1.0", "pi5-test", "abc1234", "/static/system.js"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected body to contain %q", want)
 		}
 	}
 }
 
-func TestGetAccount(t *testing.T) {
+func TestLegacyPageRedirects(t *testing.T) {
 	h := newTestHandler()
-	req := httptest.NewRequest(http.MethodGet, "/account", nil)
-	rec := httptest.NewRecorder()
-
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", rec.Code)
-	}
-	ct := rec.Header().Get("Content-Type")
-	if !strings.Contains(ct, "text/html") {
-		t.Fatalf("expected text/html content type, got %q", ct)
-	}
-	body := rec.Body.String()
-	for _, want := range []string{"Account", "Spotify Account", "/static/account.js"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("expected body to contain %q", want)
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/spotify", "/"},
+		{"/spotify?spotify=connected", "/?spotify=connected"},
+		{"/account", "/system"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != http.StatusFound || rec.Header().Get("Location") != tc.want {
+			t.Errorf("%s expected 302 Location %q, got code=%d loc=%q", tc.path, tc.want, rec.Code, rec.Header().Get("Location"))
 		}
 	}
 }
@@ -325,8 +324,7 @@ func TestStaticAssets(t *testing.T) {
 	}{
 		{"/static/style.css", "text/css"},
 		{"/static/app.js", "javascript"},
-		{"/static/spotify.js", "javascript"},
-		{"/static/account.js", "javascript"},
+		{"/static/system.js", "javascript"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		rec := httptest.NewRecorder()
@@ -336,6 +334,13 @@ func TestStaticAssets(t *testing.T) {
 		}
 		if !strings.Contains(rec.Header().Get("Content-Type"), tc.ct) {
 			t.Fatalf("%s expected content type containing %q, got %q", tc.path, tc.ct, rec.Header().Get("Content-Type"))
+		}
+	}
+	for _, removed := range []string{"/static/spotify.js", "/static/account.js"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, removed, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s expected 404 after removal, got %d", removed, rec.Code)
 		}
 	}
 }
@@ -601,14 +606,14 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 	// GET callback success redirects
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/callback?code=c1&state=s1", nil))
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/spotify?spotify=connected" || spotSvc.lastCode != "c1" || spotSvc.lastState != "s1" {
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?spotify=connected" || spotSvc.lastCode != "c1" || spotSvc.lastState != "s1" {
 		t.Fatalf("GET callback failed: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
 	// GET callback with error redirects with spotify_error
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/callback?error=access_denied", nil))
-	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/spotify?spotify_error=") {
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/?spotify_error=") {
 		t.Fatalf("GET callback error redirect failed: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 

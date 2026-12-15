@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Account · Home Automation</title>
+  <title>System · Home Automation</title>
   <link rel="stylesheet" href="/static/style.css?v={{.Commit}}">
 </head>
 <body>
@@ -12,9 +12,8 @@
       <div class="header-left">
         <h1>Home Automation</h1>
         <nav class="top-nav" aria-label="Primary">
-          <a href="/" class="nav-link">Dashboard</a>
-          <a href="/spotify" class="nav-link">Spotify</a>
-          <a href="/account" class="nav-link active">Account</a>
+          <a href="/" class="nav-link">Music</a>
+          <a href="/system" class="nav-link active">System</a>
         </nav>
       </div>
       <div class="badge" id="status-badge">
@@ -23,22 +22,22 @@
       </div>
     </header>
 
-    <section class="card" id="account-spotify-card">
+    <section class="card" id="system-spotify-card">
       <div class="card-header">
         <div class="card-title-row">
           <h2>Spotify Account</h2>
-          <span class="pill muted" id="account-spotify-status-pill">Checking…</span>
+          <span class="pill muted" id="system-spotify-status-pill">Checking…</span>
         </div>
       </div>
-      <div class="toast hidden" id="account-spotify-toast" role="status" aria-live="polite"></div>
-      <div id="account-spotify-content">
+      <div class="toast hidden" id="system-spotify-toast" role="status" aria-live="polite"></div>
+      <div id="system-spotify-content">
         <div class="empty-state"><p>Loading Spotify account status…</p></div>
       </div>
     </section>
 
-    <section class="card">
+    <section class="card" id="system-info-card">
       <div class="card-header">
-        <h2>System</h2>
+        <h2>System Info</h2>
       </div>
       <dl>
         <div>
@@ -61,6 +60,6 @@
     </section>
   </main>
 
-  <script src="/static/account.js?v={{.Commit}}" defer></script>
+  <script src="/static/system.js?v={{.Commit}}" defer></script>
 </body>
 </html>
