@@ -46,6 +46,7 @@ type Speaker struct {
 	IsCoordinator bool   `json:"is_coordinator"`
 	PlaybackState string `json:"playback_state,omitempty"`
 	NowPlaying    string `json:"now_playing,omitempty"`
+	PlayMode      string `json:"play_mode,omitempty"`
 	Volume        int    `json:"volume"`
 }
 
@@ -67,6 +68,7 @@ type Group struct {
 	Members         []Speaker `json:"members"`
 	PlaybackState   string    `json:"playback_state,omitempty"`
 	NowPlaying      string    `json:"now_playing,omitempty"`
+	PlayMode        string    `json:"play_mode,omitempty"`
 }
 
 // State represents the current Sonos topology and playback/volume state.
@@ -87,4 +89,10 @@ type Station struct {
 	URI         string `json:"uri"`
 	MetaData    string `json:"-"`
 	AlbumArtURI string `json:"album_art_uri,omitempty"`
+}
+
+// SpotifyTrack represents a Spotify track URI and display title for batch queueing.
+type SpotifyTrack struct {
+	URI   string
+	Title string
 }

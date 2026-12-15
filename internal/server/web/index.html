@@ -13,6 +13,7 @@
         <h1>Home Automation</h1>
         <nav class="top-nav" aria-label="Primary">
           <a href="/" class="nav-link active">Dashboard</a>
+          <a href="/spotify" class="nav-link">Spotify</a>
           <a href="/account" class="nav-link">Account</a>
         </nav>
       </div>
@@ -36,27 +37,6 @@
       <div class="toast hidden" id="sonos-toast" role="status" aria-live="polite"></div>
       <div class="groups-list" id="groups-list">
         <div class="empty-state"><p>Discovering Sonos speakers on your LAN…</p></div>
-      </div>
-    </section>
-
-    <section class="card" id="spotify-card">
-      <div class="card-header">
-        <div class="card-title-row">
-          <h2>Spotify</h2>
-          <span class="pill muted" id="spotify-status-pill">Checking…</span>
-        </div>
-        <div class="spotify-header-right">
-          <div class="target-bar">
-            <label for="spotify-target-select">Play on:</label>
-            <select id="spotify-target-select" disabled>
-              <option value="">Loading speakers…</option>
-            </select>
-          </div>
-        </div>
-      </div>
-      <div class="toast hidden" id="spotify-toast" role="status" aria-live="polite"></div>
-      <div id="spotify-content">
-        <div class="empty-state"><p>Loading Spotify status…</p></div>
       </div>
     </section>
 

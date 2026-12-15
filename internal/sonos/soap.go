@@ -188,7 +188,7 @@ func removeAllTracksFromQueue(ctx context.Context, client *http.Client, addr str
 	return err
 }
 
-func addURIToQueue(ctx context.Context, client *http.Client, addr, uri, metadata string) error {
+func addURIToQueue(ctx context.Context, client *http.Client, addr, uri, metadata string) (int, error) {
 	args := fmt.Sprintf(
 		`<InstanceID>0</InstanceID>`+
 			`<EnqueuedURI>%s</EnqueuedURI>`+
@@ -197,7 +197,54 @@ func addURIToQueue(ctx context.Context, client *http.Client, addr, uri, metadata
 			`<EnqueueAsNext>0</EnqueueAsNext>`,
 		xmlEscape(uri), xmlEscape(metadata),
 	)
-	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "AddURIToQueue", args)
+	body, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "AddURIToQueue", args)
+	if err != nil {
+		return 0, err
+	}
+	var env struct {
+		Body struct {
+			Resp struct {
+				NumTracksAdded int `xml:"NumTracksAdded"`
+				NewQueueLength int `xml:"NewQueueLength"`
+			} `xml:"AddURIToQueueResponse"`
+		} `xml:"Body"`
+	}
+	if xml.Unmarshal(body, &env) != nil {
+		return 0, nil
+	}
+	if env.Body.Resp.NumTracksAdded > 0 {
+		return env.Body.Resp.NumTracksAdded, nil
+	}
+	return env.Body.Resp.NewQueueLength, nil
+}
+
+func getTransportSettings(ctx context.Context, client *http.Client, addr string) (string, error) {
+	body, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "GetTransportSettings", `<InstanceID>0</InstanceID>`)
+	if err != nil {
+		return "", err
+	}
+	var env struct {
+		Body struct {
+			Resp struct {
+				PlayMode string `xml:"PlayMode"`
+			} `xml:"GetTransportSettingsResponse"`
+		} `xml:"Body"`
+	}
+	if err := xml.Unmarshal(body, &env); err != nil {
+		return "", fmt.Errorf("decode GetTransportSettings response: %w", err)
+	}
+	return strings.TrimSpace(env.Body.Resp.PlayMode), nil
+}
+
+func setPlayMode(ctx context.Context, client *http.Client, addr, playMode string) error {
+	args := fmt.Sprintf(`<InstanceID>0</InstanceID><NewPlayMode>%s</NewPlayMode>`, xmlEscape(playMode))
+	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "SetPlayMode", args)
+	return err
+}
+
+func seekTrack(ctx context.Context, client *http.Client, addr string, trackNum int) error {
+	args := fmt.Sprintf(`<InstanceID>0</InstanceID><Unit>TRACK_NR</Unit><Target>%d</Target>`, trackNum)
+	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "Seek", args)
 	return err
 }
 

@@ -23,6 +23,7 @@ type fakeSpeakerState struct {
 	groupID    string
 	volume     int
 	playState  string
+	playMode   string
 	currentURI string
 	currentMD  string
 	queue      []string
@@ -112,6 +113,7 @@ func newFakeSonosLAN(t *testing.T) *fakeSonosLAN {
 			groupID:   sp.groupID,
 			volume:    sp.volume,
 			playState: sp.state,
+			playMode:  "NORMAL",
 		}
 	}
 
@@ -206,7 +208,47 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 		_ = xml.Unmarshal(body, &env)
 		sp.actions = append(sp.actions, "AddURIToQueue:"+env.Body.Req.URI)
 		sp.queue = append(sp.queue, env.Body.Req.URI)
-		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "AddURIToQueue", "")
+		added := 1
+		if strings.HasPrefix(env.Body.Req.URI, "x-rincon-cpcontainer:") {
+			added = 5
+		}
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "AddURIToQueue",
+			fmt.Sprintf("<FirstTrackNumberEnqueued>1</FirstTrackNumberEnqueued><NumTracksAdded>%d</NumTracksAdded><NewQueueLength>%d</NewQueueLength>",
+				added, len(sp.queue)+added-1))
+
+	case strings.Contains(soapAction, "#GetTransportSettings"):
+		mode := sp.playMode
+		if mode == "" {
+			mode = "NORMAL"
+		}
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "GetTransportSettings",
+			"<PlayMode>"+xmlEscape(mode)+"</PlayMode><RecQualityMode>NOT_IMPLEMENTED</RecQualityMode>")
+
+	case strings.Contains(soapAction, "#SetPlayMode"):
+		var env struct {
+			Body struct {
+				Req struct {
+					Mode string `xml:"NewPlayMode"`
+				} `xml:"SetPlayMode"`
+			} `xml:"Body"`
+		}
+		_ = xml.Unmarshal(body, &env)
+		sp.playMode = env.Body.Req.Mode
+		sp.actions = append(sp.actions, "SetPlayMode:"+env.Body.Req.Mode)
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "SetPlayMode", "")
+
+	case strings.Contains(soapAction, "#Seek"):
+		var env struct {
+			Body struct {
+				Req struct {
+					Unit   string `xml:"Unit"`
+					Target string `xml:"Target"`
+				} `xml:"Seek"`
+			} `xml:"Body"`
+		}
+		_ = xml.Unmarshal(body, &env)
+		sp.actions = append(sp.actions, "Seek:"+env.Body.Req.Unit+":"+env.Body.Req.Target)
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Seek", "")
 
 	case strings.Contains(soapAction, "#Play"):
 		sp.actions = append(sp.actions, "Play")
@@ -489,5 +531,115 @@ func TestManager_NoSpeakers(t *testing.T) {
 	_, err := mgr.GetState(context.Background(), false)
 	if !errors.Is(err, ErrNoSpeakersFound) {
 		t.Fatalf("expected ErrNoSpeakersFound, got %v", err)
+	}
+}
+
+func TestManager_PlayModeAndShuffle(t *testing.T) {
+	lan := newFakeSonosLAN(t)
+	lan.mu.Lock()
+	lan.speakers["RINCON_LIVING01400"].playMode = "REPEAT_ALL"
+	lan.mu.Unlock()
+	mgr := newTestManager(lan)
+	ctx := context.Background()
+
+	// GetState reports PlayMode on speakers and groups.
+	state, err := mgr.GetState(ctx, false)
+	if err != nil {
+		t.Fatalf("GetState failed: %v", err)
+	}
+	var livingMode, kitchenMode, officeMode string
+	for _, g := range state.Groups {
+		if g.CoordinatorID == "RINCON_LIVING01400" {
+			livingMode = g.PlayMode
+			for _, m := range g.Members {
+				if m.ID == "RINCON_KITCHEN01400" {
+					kitchenMode = m.PlayMode
+				}
+			}
+		} else if g.CoordinatorID == "RINCON_OFFICE01400" {
+			officeMode = g.PlayMode
+		}
+	}
+	if livingMode != "REPEAT_ALL" || kitchenMode != "REPEAT_ALL" || officeMode != "NORMAL" {
+		t.Fatalf("unexpected play modes: living=%q kitchen=%q office=%q", livingMode, kitchenMode, officeMode)
+	}
+
+	// SetPlayMode routes to coordinator and rejects invalid modes.
+	if err := mgr.SetPlayMode(ctx, "RINCON_KITCHEN01400", "shuffle"); err != nil {
+		t.Fatalf("SetPlayMode failed: %v", err)
+	}
+	if err := mgr.SetPlayMode(ctx, "RINCON_KITCHEN01400", "BOGUS"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for bogus play_mode, got %v", err)
+	}
+	lan.mu.Lock()
+	livingActions := slices.Clone(lan.speakers["RINCON_LIVING01400"].actions)
+	kitchenActions := slices.Clone(lan.speakers["RINCON_KITCHEN01400"].actions)
+	lan.speakers["RINCON_LIVING01400"].actions = nil
+	lan.speakers["RINCON_LIVING01400"].playMode = "REPEAT_ALL"
+	lan.mu.Unlock()
+	if len(kitchenActions) != 0 || !slices.Equal(livingActions, []string{"SetPlayMode:SHUFFLE"}) {
+		t.Fatalf("expected SetPlayMode:SHUFFLE on coordinator only, living=%v kitchen=%v", livingActions, kitchenActions)
+	}
+
+	// PlaySpotify with shuffle=true preserves REPEAT_ALL -> SHUFFLE and seeks when NumTracksAdded > 1.
+	if err := mgr.PlaySpotify(ctx, "RINCON_KITCHEN01400", "spotify:playlist:PLSHUF", "Shuffled Mix", false, true); err != nil {
+		t.Fatalf("PlaySpotify shuffle failed: %v", err)
+	}
+	lan.mu.Lock()
+	livingActions = slices.Clone(lan.speakers["RINCON_LIVING01400"].actions)
+	lan.mu.Unlock()
+	var sawSetPlayMode, sawSeek, sawPlay bool
+	for _, act := range livingActions {
+		if act == "SetPlayMode:SHUFFLE" {
+			sawSetPlayMode = true
+		}
+		if strings.HasPrefix(act, "Seek:TRACK_NR:") {
+			sawSeek = true
+		}
+		if act == "Play" {
+			sawPlay = true
+		}
+	}
+	if !sawSetPlayMode || !sawSeek || !sawPlay {
+		t.Fatalf("expected SetPlayMode:SHUFFLE, Seek:TRACK_NR, and Play, got %v", livingActions)
+	}
+
+	// PlaySpotifyTracks validates URIs up front without clearing the queue on error.
+	if err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", nil, false, true); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for empty tracks, got %v", err)
+	}
+	if err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", []SpotifyTrack{{URI: "spotify:playlist:NOTATRACK", Title: "Bad"}}, false, true); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for non-track URI, got %v", err)
+	}
+	lan.mu.Lock()
+	officeBefore := slices.Clone(lan.speakers["RINCON_OFFICE01400"].actions)
+	lan.mu.Unlock()
+	if len(officeBefore) != 0 {
+		t.Fatalf("expected no actions on Office after invalid PlaySpotifyTracks, got %v", officeBefore)
+	}
+
+	// PlaySpotifyTracks enqueues multiple tracks and sets SHUFFLE_NOREPEAT when NORMAL was active.
+	tracks := []SpotifyTrack{
+		{URI: "spotify:track:TR1", Title: "Song 1"},
+		{URI: "spotify:track:TR2", Title: "Song 2"},
+		{URI: "spotify:track:TR3", Title: "Song 3"},
+	}
+	if err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", tracks, false, true); err != nil {
+		t.Fatalf("PlaySpotifyTracks failed: %v", err)
+	}
+	lan.mu.Lock()
+	officeActions := slices.Clone(lan.speakers["RINCON_OFFICE01400"].actions)
+	lan.mu.Unlock()
+	want := []string{
+		"RemoveAllTracksFromQueue",
+		"AddURIToQueue:x-sonos-spotify:spotify%3atrack%3aTR1?sid=9&flags=8224&sn=0",
+		"AddURIToQueue:x-sonos-spotify:spotify%3atrack%3aTR2?sid=9&flags=8224&sn=0",
+		"AddURIToQueue:x-sonos-spotify:spotify%3atrack%3aTR3?sid=9&flags=8224&sn=0",
+		"SetAVTransportURI:x-rincon-queue:RINCON_OFFICE01400#0",
+		"SetPlayMode:SHUFFLE_NOREPEAT",
+		"Play",
+	}
+	if !slices.Equal(officeActions, want) {
+		t.Fatalf("unexpected PlaySpotifyTracks actions:\ngot:  %v\nwant: %v", officeActions, want)
 	}
 }

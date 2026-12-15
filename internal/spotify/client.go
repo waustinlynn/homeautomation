@@ -25,7 +25,7 @@ import (
 const (
 	defaultAccountsBaseURL = "https://accounts.spotify.com"
 	defaultAPIBaseURL      = "https://api.spotify.com"
-	authScopes             = "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify"
+	authScopes             = "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify user-read-recently-played user-top-read"
 	pendingAuthTTL         = 15 * time.Minute
 	maxPendingAuths        = 32
 	maxLibraryURIs         = 40
@@ -81,6 +81,10 @@ type Client struct {
 	savedTracksAt    time.Time
 	savedAlbumsCache []Item
 	savedAlbumsAt    time.Time
+	recentCache      []Item
+	recentAt         time.Time
+	topTracksCache   map[string][]Item
+	topTracksAt      map[string]time.Time
 }
 
 // NewClient creates a Spotify API client and loads any persisted or configured refresh token.
@@ -114,10 +118,12 @@ func NewClient(cfg Config) *Client {
 	}
 
 	c := &Client{
-		cfg:     cfg,
-		client:  client,
-		logger:  logger,
-		pending: make(map[string]pendingAuth),
+		cfg:            cfg,
+		client:         client,
+		logger:         logger,
+		pending:        make(map[string]pendingAuth),
+		topTracksCache: make(map[string][]Item),
+		topTracksAt:    make(map[string]time.Time),
 	}
 
 	if cfg.TokenFile != "" {
@@ -180,6 +186,7 @@ func (c *Client) Status(ctx context.Context) Status {
 		AuthMode:       authMode,
 		Scopes:         strings.Fields(scope),
 		LibraryEnabled: hasLibraryScopes(scope),
+		HistoryEnabled: hasHistoryScopes(scope),
 	}
 }
 
@@ -592,6 +599,235 @@ func (c *Client) ListSavedAlbums(ctx context.Context, forceRefresh bool) ([]Item
 	return items, nil
 }
 
+// ListRecentlyPlayed returns the current user's recently played tracks, deduplicated by URI.
+func (c *Client) ListRecentlyPlayed(ctx context.Context, forceRefresh bool) ([]Item, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	if !forceRefresh {
+		c.mu.RLock()
+		if len(c.recentCache) > 0 && time.Since(c.recentAt) < c.cfg.PlaylistCacheTTL {
+			cached := slices.Clone(c.recentCache)
+			c.mu.RUnlock()
+			return cached, nil
+		}
+		c.mu.RUnlock()
+	}
+
+	var resp apiRecentlyPlayedResponse
+	if err := c.doAPIJSON(ctx, "/v1/me/player/recently-played?limit=50", &resp); err != nil {
+		return nil, err
+	}
+
+	seen := make(map[string]struct{}, len(resp.Items))
+	items := make([]Item, 0, len(resp.Items))
+	for _, entry := range resp.Items {
+		if entry == nil || entry.Track == nil {
+			continue
+		}
+		uri := strings.TrimSpace(entry.Track.URI)
+		if uri == "" {
+			continue
+		}
+		if _, dup := seen[uri]; dup {
+			continue
+		}
+		seen[uri] = struct{}{}
+		item := mapTrack(*entry.Track)
+		item.PlayedAt = entry.PlayedAt
+		items = append(items, item)
+	}
+
+	c.mu.Lock()
+	c.recentCache = slices.Clone(items)
+	c.recentAt = time.Now()
+	c.mu.Unlock()
+
+	return items, nil
+}
+
+// ListTopTracks returns the current user's top tracks for the requested time_range.
+func (c *Client) ListTopTracks(ctx context.Context, timeRange string, forceRefresh bool) ([]Item, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	tr := strings.ToLower(strings.TrimSpace(timeRange))
+	if tr == "" {
+		tr = "short_term"
+	}
+	switch tr {
+	case "short_term", "medium_term", "long_term":
+	default:
+		return nil, fmt.Errorf("%w: time_range must be short_term, medium_term, or long_term", ErrInvalidArgument)
+	}
+
+	if !forceRefresh {
+		c.mu.RLock()
+		if cached, ok := c.topTracksCache[tr]; ok && len(cached) > 0 && time.Since(c.topTracksAt[tr]) < c.cfg.PlaylistCacheTTL {
+			out := slices.Clone(cached)
+			c.mu.RUnlock()
+			return out, nil
+		}
+		c.mu.RUnlock()
+	}
+
+	var resp apiTopTracksResponse
+	path := fmt.Sprintf("/v1/me/top/tracks?time_range=%s&limit=30", url.QueryEscape(tr))
+	if err := c.doAPIJSON(ctx, path, &resp); err != nil {
+		return nil, err
+	}
+
+	items := make([]Item, 0, len(resp.Items))
+	for _, track := range resp.Items {
+		if track == nil || strings.TrimSpace(track.URI) == "" {
+			continue
+		}
+		items = append(items, mapTrack(*track))
+	}
+
+	c.mu.Lock()
+	c.topTracksCache[tr] = slices.Clone(items)
+	c.topTracksAt[tr] = time.Now()
+	c.mu.Unlock()
+
+	return items, nil
+}
+
+// ListPlaylistTracks returns up to 100 tracks inside the specified Spotify playlist.
+func (c *Client) ListPlaylistTracks(ctx context.Context, playlistID string) ([]Item, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	cleanID := strings.TrimSpace(playlistID)
+	if !spotifyLibraryIDRegexp.MatchString(cleanID) {
+		return nil, fmt.Errorf("%w: invalid spotify playlist id", ErrInvalidArgument)
+	}
+
+	const pageSize = 50
+	const maxItems = 100
+
+	endpointFmt := "/v1/playlists/%s/items?limit=%d&offset=%d"
+	var items []Item
+	offset := 0
+	for offset < maxItems {
+		path := fmt.Sprintf(endpointFmt, cleanID, pageSize, offset)
+		var resp apiPlaylistItemsPage
+		err := c.doAPIJSON(ctx, path, &resp)
+		if err != nil && offset == 0 {
+			var apiErr *APIError
+			if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+				endpointFmt = "/v1/playlists/%s/tracks?limit=%d&offset=%d"
+				path = fmt.Sprintf(endpointFmt, cleanID, pageSize, offset)
+				err = c.doAPIJSON(ctx, path, &resp)
+			}
+		}
+		if err != nil {
+			if offset == 0 {
+				return nil, err
+			}
+			break
+		}
+		for _, entry := range resp.Items {
+			if entry == nil {
+				continue
+			}
+			t := entry.Item
+			if t == nil {
+				t = entry.Track
+			}
+			if t == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(t.URI)), "spotify:track:") {
+				continue
+			}
+			items = append(items, mapTrack(*t))
+			if len(items) >= maxItems {
+				break
+			}
+		}
+		if len(resp.Items) == 0 || resp.Next == "" || len(items) >= maxItems {
+			break
+		}
+		offset += len(resp.Items)
+	}
+
+	return items, nil
+}
+
+// ListAlbumTracks returns up to 100 tracks inside the specified Spotify album.
+func (c *Client) ListAlbumTracks(ctx context.Context, albumID string) ([]Item, error) {
+	if c.cfg.ClientID == "" {
+		return nil, ErrNotConfigured
+	}
+	cleanID := strings.TrimSpace(albumID)
+	if !spotifyLibraryIDRegexp.MatchString(cleanID) {
+		return nil, fmt.Errorf("%w: invalid spotify album id", ErrInvalidArgument)
+	}
+
+	var album apiAlbumDetail
+	if err := c.doAPIJSON(ctx, "/v1/albums/"+cleanID, &album); err != nil {
+		return nil, err
+	}
+
+	parentAlbum := &apiAlbum{
+		ID:     cleanID,
+		Name:   album.Name,
+		Images: album.Images,
+	}
+
+	const maxItems = 100
+	var items []Item
+	var next string
+	offset := 0
+	if album.Tracks != nil {
+		for _, tr := range album.Tracks.Items {
+			if tr == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(tr.URI)), "spotify:track:") {
+				continue
+			}
+			if tr.Album == nil {
+				trCopy := *tr
+				trCopy.Album = parentAlbum
+				items = append(items, mapTrack(trCopy))
+			} else {
+				items = append(items, mapTrack(*tr))
+			}
+			if len(items) >= maxItems {
+				break
+			}
+		}
+		next = album.Tracks.Next
+		offset = len(album.Tracks.Items)
+	}
+
+	for next != "" && len(items) < maxItems {
+		path := fmt.Sprintf("/v1/albums/%s/tracks?limit=50&offset=%d", cleanID, offset)
+		var page apiAlbumTracksPage
+		if err := c.doAPIJSON(ctx, path, &page); err != nil {
+			break
+		}
+		for _, tr := range page.Items {
+			if tr == nil || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(tr.URI)), "spotify:track:") {
+				continue
+			}
+			if tr.Album == nil {
+				trCopy := *tr
+				trCopy.Album = parentAlbum
+				items = append(items, mapTrack(trCopy))
+			} else {
+				items = append(items, mapTrack(*tr))
+			}
+			if len(items) >= maxItems {
+				break
+			}
+		}
+		if len(page.Items) == 0 || page.Next == "" {
+			break
+		}
+		next = page.Next
+		offset += len(page.Items)
+	}
+
+	return items, nil
+}
+
 // NormalizeLibraryURI parses and normalizes a Spotify URI or open.spotify.com URL for library endpoints.
 func NormalizeLibraryURI(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
@@ -974,9 +1210,13 @@ func (c *Client) invalidateLibraryCachesLocked() {
 	c.savedTracksAt = time.Time{}
 	c.savedAlbumsCache = nil
 	c.savedAlbumsAt = time.Time{}
+	c.recentCache = nil
+	c.recentAt = time.Time{}
+	c.topTracksCache = make(map[string][]Item)
+	c.topTracksAt = make(map[string]time.Time)
 }
 
-func hasLibraryScopes(scope string) bool {
+func hasAllScopes(scope string, required []string) bool {
 	if strings.TrimSpace(scope) == "" {
 		return false
 	}
@@ -984,17 +1224,28 @@ func hasLibraryScopes(scope string) bool {
 	for _, s := range strings.Fields(scope) {
 		have[s] = struct{}{}
 	}
-	for _, req := range []string{
-		"user-library-read",
-		"user-library-modify",
-		"playlist-modify-public",
-		"playlist-modify-private",
-	} {
+	for _, req := range required {
 		if _, ok := have[req]; !ok {
 			return false
 		}
 	}
 	return true
+}
+
+func hasLibraryScopes(scope string) bool {
+	return hasAllScopes(scope, []string{
+		"user-library-read",
+		"user-library-modify",
+		"playlist-modify-public",
+		"playlist-modify-private",
+	})
+}
+
+func hasHistoryScopes(scope string) bool {
+	return hasAllScopes(scope, []string{
+		"user-read-recently-played",
+		"user-top-read",
+	})
 }
 
 type apiImage struct {
@@ -1038,11 +1289,12 @@ type apiAlbum struct {
 }
 
 type apiTrack struct {
-	ID      string      `json:"id"`
-	URI     string      `json:"uri"`
-	Name    string      `json:"name"`
-	Artists []apiArtist `json:"artists"`
-	Album   *apiAlbum   `json:"album"`
+	ID         string      `json:"id"`
+	URI        string      `json:"uri"`
+	Name       string      `json:"name"`
+	Artists    []apiArtist `json:"artists"`
+	Album      *apiAlbum   `json:"album"`
+	DurationMS int         `json:"duration_ms"`
 }
 
 type apiSearchResponse struct {
@@ -1069,6 +1321,36 @@ type apiSavedAlbumPage struct {
 		Album *apiAlbum `json:"album"`
 	} `json:"items"`
 	Next string `json:"next"`
+}
+
+type apiRecentlyPlayedResponse struct {
+	Items []*struct {
+		Track    *apiTrack `json:"track"`
+		PlayedAt string    `json:"played_at"`
+	} `json:"items"`
+}
+
+type apiTopTracksResponse struct {
+	Items []*apiTrack `json:"items"`
+}
+
+type apiPlaylistItemsPage struct {
+	Items []*struct {
+		Item  *apiTrack `json:"item"`
+		Track *apiTrack `json:"track"`
+	} `json:"items"`
+	Next string `json:"next"`
+}
+
+type apiAlbumTracksPage struct {
+	Items []*apiTrack `json:"items"`
+	Next  string      `json:"next"`
+}
+
+type apiAlbumDetail struct {
+	Name   string              `json:"name"`
+	Images []apiImage          `json:"images"`
+	Tracks *apiAlbumTracksPage `json:"tracks"`
 }
 
 func mapPlaylist(pl apiPlaylist) Item {
@@ -1130,12 +1412,13 @@ func mapTrack(tr apiTrack) Item {
 		imageURL = firstImageURL(tr.Album.Images)
 	}
 	return Item{
-		ID:       tr.ID,
-		Type:     "track",
-		URI:      tr.URI,
-		Name:     tr.Name,
-		Subtitle: strings.Join(parts, " \u00b7 "),
-		ImageURL: imageURL,
+		ID:         tr.ID,
+		Type:       "track",
+		URI:        tr.URI,
+		Name:       tr.Name,
+		Subtitle:   strings.Join(parts, " \u00b7 "),
+		ImageURL:   imageURL,
+		DurationMS: tr.DurationMS,
 	}
 }
 

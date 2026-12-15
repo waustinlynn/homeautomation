@@ -16,8 +16,10 @@ type SonosService interface {
 	GetState(ctx context.Context, forceDiscover bool) (sonos.State, error)
 	ListStations(ctx context.Context, forceRefresh bool) ([]sonos.Station, error)
 	PlayStation(ctx context.Context, speakerID, stationID string) error
-	PlaySpotify(ctx context.Context, speakerID, spotifyURI, title string, queueOnly bool) error
+	PlaySpotify(ctx context.Context, speakerID, spotifyURI, title string, queueOnly, shuffle bool) error
+	PlaySpotifyTracks(ctx context.Context, speakerID string, tracks []sonos.SpotifyTrack, queueOnly, shuffle bool) error
 	ControlPlayback(ctx context.Context, speakerID, action string) error
+	SetPlayMode(ctx context.Context, speakerID, playMode string) error
 	SetVolume(ctx context.Context, speakerID string, volume int) error
 	JoinGroup(ctx context.Context, speakerID, targetID string) (sonos.State, error)
 	Ungroup(ctx context.Context, speakerID string) (sonos.State, error)
@@ -45,6 +47,11 @@ type playStationRequest struct {
 type playbackRequest struct {
 	SpeakerID string `json:"speaker_id"`
 	Action    string `json:"action"`
+}
+
+type playModeRequest struct {
+	SpeakerID string `json:"speaker_id"`
+	PlayMode  string `json:"play_mode"`
 }
 
 type volumeRequest struct {
@@ -155,6 +162,21 @@ func registerSonosRoutes(mux *http.ServeMux, svc SonosService, logger *slog.Logg
 		writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok"}, logger)
 	})
 
+	mux.HandleFunc("POST /api/sonos/play-mode", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		var req playModeRequest
+		if !decodeJSONBody(w, r, &req, logger) {
+			return
+		}
+		if err := svc.SetPlayMode(r.Context(), req.SpeakerID, req.PlayMode); err != nil {
+			writeSonosError(w, logger, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok"}, logger)
+	})
+
 	mux.HandleFunc("POST /api/sonos/volume", func(w http.ResponseWriter, r *http.Request) {
 		if !requireSvc(w) {
 			return
@@ -235,6 +257,7 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, logger *slo
 
 func writeSonosError(w http.ResponseWriter, logger *slog.Logger, err error) {
 	status := http.StatusBadGateway
+	msg := err.Error()
 	switch {
 	case errors.Is(err, sonos.ErrInvalidArgument):
 		status = http.StatusBadRequest
@@ -245,11 +268,16 @@ func writeSonosError(w http.ResponseWriter, logger *slog.Logger, err error) {
 	default:
 		var soapErr *sonos.SOAPError
 		if errors.As(err, &soapErr) {
-			status = http.StatusBadGateway
+			if soapErr.UPnPErrorCode == "712" {
+				status = http.StatusBadRequest
+				msg = "shuffle/repeat is not supported for the current playback source"
+			} else {
+				status = http.StatusBadGateway
+			}
 		}
 	}
 	logger.Warn("sonos request failed", "status", status, "error", err)
-	writeJSON(w, status, apiErrorResponse{Error: err.Error()}, logger)
+	writeJSON(w, status, apiErrorResponse{Error: msg}, logger)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any, logger *slog.Logger) {

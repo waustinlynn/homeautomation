@@ -594,3 +594,176 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 		t.Fatalf("expected ErrInvalidArgument for >40 URIs, got %v", err)
 	}
 }
+
+func TestClientHistoryAndDrillDown(t *testing.T) {
+	var recentCalls atomic.Int32
+	var topCalls atomic.Int32
+	var playlistItemsCalls atomic.Int32
+	var playlistTracksCalls atomic.Int32
+	var lastTopRange string
+
+	allScopes := "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify user-read-recently-played user-top-read"
+
+	accURL, apiURL := newMockSpotifyServers(t, func(kind string, w http.ResponseWriter, r *http.Request) {
+		if kind == "accounts" {
+			_, _ = io.WriteString(w, `{"access_token":"hist-tok","refresh_token":"hist-ref","expires_in":3600,"scope":"`+allScopes+`"}`)
+			return
+		}
+
+		switch r.URL.Path {
+		case "/v1/me":
+			_, _ = io.WriteString(w, `{"id":"u1","display_name":"Austin"}`)
+		case "/v1/me/player/recently-played":
+			recentCalls.Add(1)
+			_, _ = io.WriteString(w, `{"items":[
+				null,
+				{"track":null,"played_at":"2026-12-14T20:00:00Z"},
+				{"track":{"id":"r1","uri":"spotify:track:R1","name":"Recent One","duration_ms":210000,"artists":[{"name":"Artist R1"}],"album":{"name":"Alb R1","images":[{"url":"https://img/r1.jpg"}]}},"played_at":"2026-12-14T19:50:00Z"},
+				{"track":{"id":"r1","uri":"spotify:track:R1","name":"Recent One","duration_ms":210000,"artists":[{"name":"Artist R1"}]},"played_at":"2026-12-14T19:00:00Z"},
+				{"track":{"id":"r2","uri":"spotify:track:R2","name":"Recent Two","duration_ms":180000,"artists":[{"name":"Artist R2"}]},"played_at":"2026-12-14T18:30:00Z"}
+			]}`)
+		case "/v1/me/top/tracks":
+			topCalls.Add(1)
+			lastTopRange = r.URL.Query().Get("time_range")
+			_, _ = io.WriteString(w, `{"items":[
+				null,
+				{"id":"top1","uri":"spotify:track:TOP1","name":"Top Song","duration_ms":195000,"artists":[{"name":"Top Artist"}]}
+			]}`)
+		case "/v1/playlists/PLNEW/items":
+			playlistItemsCalls.Add(1)
+			_, _ = io.WriteString(w, `{"items":[
+				null,
+				{"item":null,"track":null},
+				{"item":{"id":"ep1","uri":"spotify:episode:EP1","name":"Podcast Ep"}},
+				{"item":{"id":"loc1","uri":"spotify:local:foo","name":"Local File"}},
+				{"item":{"id":"pt1","uri":"spotify:track:PT1","name":"From Item","duration_ms":200000,"artists":[{"name":"A1"}]}},
+				{"track":{"id":"pt2","uri":"spotify:track:PT2","name":"From Track","duration_ms":150000,"artists":[{"name":"A2"}]}}
+			],"next":""}`)
+		case "/v1/playlists/PLOLD/items":
+			playlistItemsCalls.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"status":404,"message":"not found"}}`)
+		case "/v1/playlists/PLOLD/tracks":
+			playlistTracksCalls.Add(1)
+			_, _ = io.WriteString(w, `{"items":[
+				{"track":{"id":"po1","uri":"spotify:track:PO1","name":"Fallback Track","duration_ms":123000,"artists":[{"name":"Fallback Artist"}]}}
+			],"next":""}`)
+		case "/v1/albums/ALB1":
+			_, _ = io.WriteString(w, `{
+				"name":"Parent Album",
+				"images":[{"url":"https://img/parent.jpg"}],
+				"tracks":{
+					"items":[
+						null,
+						{"id":"at1","uri":"spotify:track:AT1","name":"Album Track 1","duration_ms":170000,"artists":[{"name":"Alb Artist"}]}
+					],
+					"next":"https://api.spotify.com/v1/albums/ALB1/tracks?offset=2"
+				}
+			}`)
+		case "/v1/albums/ALB1/tracks":
+			_, _ = io.WriteString(w, `{
+				"items":[
+					{"id":"at2","uri":"spotify:track:AT2","name":"Album Track 2","duration_ms":220000,"artists":[{"name":"Alb Artist"}]}
+				],
+				"next":""
+			}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	c := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
+	ctx := context.Background()
+	authURL, _, err := c.StartAuth()
+	if err != nil {
+		t.Fatalf("StartAuth failed: %v", err)
+	}
+	u, _ := url.Parse(authURL)
+	gotScopes := strings.Fields(u.Query().Get("scope"))
+	for _, wantScope := range []string{"user-read-recently-played", "user-top-read"} {
+		if !slices.Contains(gotScopes, wantScope) {
+			t.Fatalf("expected scope %q in auth URL scopes %v", wantScope, gotScopes)
+		}
+	}
+
+	st, err := c.CompleteCallback(ctx, "c1", u.Query().Get("state"))
+	if err != nil {
+		t.Fatalf("CompleteCallback failed: %v", err)
+	}
+	if !st.HistoryEnabled || !st.LibraryEnabled {
+		t.Fatalf("expected HistoryEnabled=true and LibraryEnabled=true, got %+v", st)
+	}
+
+	// ListRecentlyPlayed filters nils, deduplicates URIs keeping first PlayedAt, and caches.
+	recent, err := c.ListRecentlyPlayed(ctx, false)
+	if err != nil {
+		t.Fatalf("ListRecentlyPlayed failed: %v", err)
+	}
+	if len(recent) != 2 || recent[0].URI != "spotify:track:R1" || recent[0].PlayedAt != "2026-12-14T19:50:00Z" || recent[0].DurationMS != 210000 {
+		t.Fatalf("unexpected recent items: %+v", recent)
+	}
+	if _, err := c.ListRecentlyPlayed(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if recentCalls.Load() != 1 {
+		t.Fatalf("expected ListRecentlyPlayed cache hit, got %d calls", recentCalls.Load())
+	}
+
+	// ListTopTracks defaults to short_term, supports medium_term/long_term, rejects invalid range.
+	topDefault, err := c.ListTopTracks(ctx, "", false)
+	if err != nil {
+		t.Fatalf("ListTopTracks default failed: %v", err)
+	}
+	if lastTopRange != "short_term" || len(topDefault) != 1 || topDefault[0].DurationMS != 195000 {
+		t.Fatalf("unexpected default top tracks: range=%q items=%+v", lastTopRange, topDefault)
+	}
+	if _, err := c.ListTopTracks(ctx, "medium_term", false); err != nil {
+		t.Fatalf("ListTopTracks medium_term failed: %v", err)
+	}
+	if lastTopRange != "medium_term" || topCalls.Load() != 2 {
+		t.Fatalf("expected separate cache for medium_term, range=%q calls=%d", lastTopRange, topCalls.Load())
+	}
+	if _, err := c.ListTopTracks(ctx, "weekly", false); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for invalid time_range, got %v", err)
+	}
+
+	// ListPlaylistTracks supports both item & track, skips non-tracks, falls back on 404, validates ID.
+	plTracks, err := c.ListPlaylistTracks(ctx, "PLNEW")
+	if err != nil {
+		t.Fatalf("ListPlaylistTracks PLNEW failed: %v", err)
+	}
+	if len(plTracks) != 2 || plTracks[0].URI != "spotify:track:PT1" || plTracks[1].URI != "spotify:track:PT2" {
+		t.Fatalf("unexpected PLNEW tracks: %+v", plTracks)
+	}
+	plFallback, err := c.ListPlaylistTracks(ctx, "PLOLD")
+	if err != nil {
+		t.Fatalf("ListPlaylistTracks PLOLD fallback failed: %v", err)
+	}
+	if len(plFallback) != 1 || plFallback[0].URI != "spotify:track:PO1" || playlistTracksCalls.Load() != 1 {
+		t.Fatalf("unexpected PLOLD fallback result: items=%+v calls=%d", plFallback, playlistTracksCalls.Load())
+	}
+	if _, err := c.ListPlaylistTracks(ctx, "bad-id!"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for invalid playlist id, got %v", err)
+	}
+
+	// ListAlbumTracks attaches parent album name/image and paginates.
+	albTracks, err := c.ListAlbumTracks(ctx, "ALB1")
+	if err != nil {
+		t.Fatalf("ListAlbumTracks failed: %v", err)
+	}
+	if len(albTracks) != 2 || albTracks[0].ImageURL != "https://img/parent.jpg" ||
+		!strings.Contains(albTracks[0].Subtitle, "Parent Album") || albTracks[1].URI != "spotify:track:AT2" {
+		t.Fatalf("unexpected album tracks: %+v", albTracks)
+	}
+	if _, err := c.ListAlbumTracks(ctx, "../bad"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for invalid album id, got %v", err)
+	}
+}

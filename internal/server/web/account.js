@@ -101,7 +101,7 @@
     return apiJSON("/api/spotify/status", "GET")
       .then(function (data) {
         state.status = data;
-        if (data && data.connected && data.library_enabled) {
+        if (data && data.connected && data.library_enabled && data.history_enabled) {
           state.authPending = false;
           state.authURL = "";
         }
@@ -412,15 +412,16 @@
     addMetaItem(dl, "Auth Mode", st.auth_mode === "secret" ? "Client Secret" : "PKCE", false);
     addMetaItem(dl, "Token Storage", st.token_persisted ? "Persisted to disk" : "In memory only", false);
     addMetaItem(dl, "Library Access", st.library_enabled ? "Enabled" : "Reconnect required", false);
+    addMetaItem(dl, "Recents & Top Tracks", st.history_enabled ? "Enabled" : "Reconnect required", false);
     if (st.redirect_uri) {
       addMetaItem(dl, "Redirect URI", st.redirect_uri, true);
     }
     container.appendChild(dl);
 
-    if (!st.library_enabled) {
+    if (!st.library_enabled || !st.history_enabled) {
       var notice = document.createElement("div");
       notice.className = "account-notice";
-      notice.textContent = "Your current Spotify login was authorized before library management was enabled. Reconnect Spotify below to grant read and write permissions for Liked Songs, Saved Albums, and adding or removing library items.";
+      notice.textContent = "Your current Spotify login is missing permissions for newer features. Reconnect Spotify below to enable Liked Songs, Saved Albums, Recently Played, and Top Tracks.";
       container.appendChild(notice);
     }
 

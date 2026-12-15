@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -194,7 +195,7 @@ func (m *Manager) playViaQueue(ctx context.Context, addr, coordinatorID string, 
 	if err := removeAllTracksFromQueue(ctx, m.client, addr); err != nil {
 		return err
 	}
-	if err := addURIToQueue(ctx, m.client, addr, station.URI, station.MetaData); err != nil {
+	if _, err := addURIToQueue(ctx, m.client, addr, station.URI, station.MetaData); err != nil {
 		return err
 	}
 	if err := setAVTransportURI(ctx, m.client, addr, "x-rincon-queue:"+coordinatorID+"#0", ""); err != nil {
@@ -207,7 +208,7 @@ func (m *Manager) playViaQueue(ctx context.Context, addr, coordinatorID string, 
 }
 
 // PlaySpotify plays or queues a Spotify playlist, album, or track on the group containing speakerID.
-func (m *Manager) PlaySpotify(ctx context.Context, speakerID, spotifyURI, title string, queueOnly bool) error {
+func (m *Manager) PlaySpotify(ctx context.Context, speakerID, spotifyURI, title string, queueOnly, shuffle bool) error {
 	if strings.TrimSpace(speakerID) == "" {
 		return fmt.Errorf("%w: speaker_id is required", ErrInvalidArgument)
 	}
@@ -233,11 +234,113 @@ func (m *Manager) PlaySpotify(ctx context.Context, speakerID, spotifyURI, title 
 		}
 	}
 
-	var workingAcct *spotifyAccount
-	var lastErr error
+	var (
+		workingAcct *spotifyAccount
+		numAdded    int
+		lastErr     error
+	)
 	for _, acct := range candidates {
 		uri, metadata := buildSonosSpotifyMedia(ref, title, acct)
-		if err := addURIToQueue(ctx, m.client, addr, uri, metadata); err != nil {
+		added, err := addURIToQueue(ctx, m.client, addr, uri, metadata)
+		if err != nil {
+			var soapErr *SOAPError
+			if errors.As(err, &soapErr) {
+				lastErr = err
+				continue
+			}
+			return err
+		}
+		acctCopy := acct
+		workingAcct = &acctCopy
+		numAdded = added
+		break
+	}
+	if workingAcct == nil {
+		return lastErr
+	}
+
+	m.mu.Lock()
+	m.spotifyAcct = workingAcct
+	m.mu.Unlock()
+
+	if queueOnly {
+		return nil
+	}
+
+	if err := setAVTransportURI(ctx, m.client, addr, "x-rincon-queue:"+coord.ID+"#0", ""); err != nil {
+		return err
+	}
+	if shuffle {
+		curMode, _ := getTransportSettings(ctx, m.client, addr)
+		if err := setPlayMode(ctx, m.client, addr, shufflePlayModePreservingRepeat(curMode)); err != nil {
+			var soapErr *SOAPError
+			if errors.As(err, &soapErr) && soapErr.UPnPErrorCode == "712" {
+				m.logger.Warn("sonos speaker rejected shuffle play mode", "speaker_id", coord.ID, "error", err)
+			} else {
+				return err
+			}
+		}
+		if numAdded > 1 {
+			startTrack := 1 + rand.IntN(numAdded)
+			_ = seekTrack(ctx, m.client, addr, startTrack)
+		}
+	}
+	return playAVTransport(ctx, m.client, addr)
+}
+
+// PlaySpotifyTracks enqueues a batch of Spotify tracks on the group containing speakerID.
+func (m *Manager) PlaySpotifyTracks(ctx context.Context, speakerID string, tracks []SpotifyTrack, queueOnly, shuffle bool) error {
+	if strings.TrimSpace(speakerID) == "" {
+		return fmt.Errorf("%w: speaker_id is required", ErrInvalidArgument)
+	}
+	if len(tracks) == 0 {
+		return fmt.Errorf("%w: at least one spotify track is required", ErrInvalidArgument)
+	}
+	const maxBatchTracks = 25
+	if len(tracks) > maxBatchTracks {
+		tracks = tracks[:maxBatchTracks]
+	}
+
+	type parsedTrack struct {
+		ref   SpotifyRef
+		title string
+	}
+	parsed := make([]parsedTrack, 0, len(tracks))
+	for _, tr := range tracks {
+		ref, err := ParseSpotifyURI(tr.URI)
+		if err != nil {
+			return err
+		}
+		if ref.Kind != "track" {
+			return fmt.Errorf("%w: expected spotify track uri, got %q", ErrInvalidArgument, ref.Kind)
+		}
+		parsed = append(parsed, parsedTrack{ref: ref, title: tr.Title})
+	}
+
+	speakers, _, _, err := m.fetchTopology(ctx, false)
+	if err != nil {
+		return err
+	}
+	coord, err := resolveCoordinator(speakers, speakerID)
+	if err != nil {
+		return err
+	}
+	addr := coord.Addr()
+
+	candidates := m.spotifyAccountCandidates(ctx, addr)
+	if !queueOnly {
+		if err := removeAllTracksFromQueue(ctx, m.client, addr); err != nil {
+			return err
+		}
+	}
+
+	var (
+		workingAcct *spotifyAccount
+		lastErr     error
+	)
+	for _, acct := range candidates {
+		uri, metadata := buildSonosSpotifyMedia(parsed[0].ref, parsed[0].title, acct)
+		if _, err := addURIToQueue(ctx, m.client, addr, uri, metadata); err != nil {
 			var soapErr *SOAPError
 			if errors.As(err, &soapErr) {
 				lastErr = err
@@ -257,12 +360,35 @@ func (m *Manager) PlaySpotify(ctx context.Context, speakerID, spotifyURI, title 
 	m.spotifyAcct = workingAcct
 	m.mu.Unlock()
 
+	for _, item := range parsed[1:] {
+		uri, metadata := buildSonosSpotifyMedia(item.ref, item.title, *workingAcct)
+		if _, err := addURIToQueue(ctx, m.client, addr, uri, metadata); err != nil {
+			var soapErr *SOAPError
+			if errors.As(err, &soapErr) {
+				m.logger.Warn("failed to enqueue spotify track", "uri", uri, "error", err)
+				continue
+			}
+			return err
+		}
+	}
+
 	if queueOnly {
 		return nil
 	}
 
 	if err := setAVTransportURI(ctx, m.client, addr, "x-rincon-queue:"+coord.ID+"#0", ""); err != nil {
 		return err
+	}
+	if shuffle {
+		curMode, _ := getTransportSettings(ctx, m.client, addr)
+		if err := setPlayMode(ctx, m.client, addr, shufflePlayModePreservingRepeat(curMode)); err != nil {
+			var soapErr *SOAPError
+			if errors.As(err, &soapErr) && soapErr.UPnPErrorCode == "712" {
+				m.logger.Warn("sonos speaker rejected shuffle play mode", "speaker_id", coord.ID, "error", err)
+			} else {
+				return err
+			}
+		}
 	}
 	return playAVTransport(ctx, m.client, addr)
 }
@@ -356,6 +482,47 @@ func (m *Manager) ControlPlayback(ctx context.Context, speakerID, action string)
 		return previousAVTransport(ctx, m.client, addr)
 	default:
 		return ErrInvalidArgument
+	}
+}
+
+// SetPlayMode sets the AVTransport play mode (shuffle/repeat) on the coordinator of speakerID's group.
+func (m *Manager) SetPlayMode(ctx context.Context, speakerID, playMode string) error {
+	if strings.TrimSpace(speakerID) == "" {
+		return fmt.Errorf("%w: speaker_id is required", ErrInvalidArgument)
+	}
+	normalized, ok := normalizePlayMode(playMode)
+	if !ok {
+		return fmt.Errorf("%w: play_mode must be NORMAL, REPEAT_ALL, REPEAT_ONE, SHUFFLE_NOREPEAT, SHUFFLE, or SHUFFLE_REPEAT_ONE", ErrInvalidArgument)
+	}
+
+	speakers, _, _, err := m.fetchTopology(ctx, false)
+	if err != nil {
+		return err
+	}
+	coord, err := resolveCoordinator(speakers, speakerID)
+	if err != nil {
+		return err
+	}
+	return setPlayMode(ctx, m.client, coord.Addr(), normalized)
+}
+
+func normalizePlayMode(raw string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "NORMAL", "REPEAT_ALL", "REPEAT_ONE", "SHUFFLE_NOREPEAT", "SHUFFLE", "SHUFFLE_REPEAT_ONE":
+		return strings.ToUpper(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+func shufflePlayModePreservingRepeat(current string) string {
+	switch strings.ToUpper(strings.TrimSpace(current)) {
+	case "REPEAT_ALL", "SHUFFLE":
+		return "SHUFFLE"
+	case "REPEAT_ONE", "SHUFFLE_REPEAT_ONE":
+		return "SHUFFLE_REPEAT_ONE"
+	default:
+		return "SHUFFLE_NOREPEAT"
 	}
 }
 
@@ -623,6 +790,7 @@ func (m *Manager) enrichState(ctx context.Context, speakers []Speaker, groups []
 	type coordInfo struct {
 		state      string
 		nowPlaying string
+		playMode   string
 	}
 
 	coordMap := make(map[string]*coordInfo, len(groups))
@@ -652,10 +820,12 @@ func (m *Manager) enrichState(ctx context.Context, speakers []Speaker, groups []
 			_, mediaMeta, _ := getMediaInfo(enrichCtx, m.client, addr)
 			trackMeta, _ := getPositionInfo(enrichCtx, m.client, addr)
 			nowPlaying := parseNowPlaying(mediaMeta, trackMeta)
+			playMode, _ := getTransportSettings(enrichCtx, m.client, addr)
 
 			mu.Lock()
 			coordMap[c.ID].state = state
 			coordMap[c.ID].nowPlaying = nowPlaying
+			coordMap[c.ID].playMode = playMode
 			mu.Unlock()
 		}(coord)
 	}
@@ -682,6 +852,7 @@ func (m *Manager) enrichState(ctx context.Context, speakers []Speaker, groups []
 		if info, ok := coordMap[speakers[i].CoordinatorID]; ok {
 			speakers[i].PlaybackState = info.state
 			speakers[i].NowPlaying = info.nowPlaying
+			speakers[i].PlayMode = info.playMode
 		}
 		if vol, ok := volumes[speakers[i].ID]; ok {
 			speakers[i].Volume = vol
@@ -692,12 +863,14 @@ func (m *Manager) enrichState(ctx context.Context, speakers []Speaker, groups []
 		if info, ok := coordMap[groups[i].CoordinatorID]; ok {
 			groups[i].PlaybackState = info.state
 			groups[i].NowPlaying = info.nowPlaying
+			groups[i].PlayMode = info.playMode
 		}
 		for j := range groups[i].Members {
 			id := groups[i].Members[j].ID
 			if info, ok := coordMap[groups[i].CoordinatorID]; ok {
 				groups[i].Members[j].PlaybackState = info.state
 				groups[i].Members[j].NowPlaying = info.nowPlaying
+				groups[i].Members[j].PlayMode = info.playMode
 			}
 			if vol, ok := volumes[id]; ok {
 				groups[i].Members[j].Volume = vol

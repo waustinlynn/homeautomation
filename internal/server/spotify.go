@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/waustinlynn/homeautomation/internal/sonos"
 	"github.com/waustinlynn/homeautomation/internal/spotify"
 )
 
@@ -23,6 +25,10 @@ type SpotifyService interface {
 	ListPlaylists(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
 	ListSavedTracks(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
 	ListSavedAlbums(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
+	ListRecentlyPlayed(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
+	ListTopTracks(ctx context.Context, timeRange string, forceRefresh bool) ([]spotify.Item, error)
+	ListPlaylistTracks(ctx context.Context, playlistID string) ([]spotify.Item, error)
+	ListAlbumTracks(ctx context.Context, albumID string) ([]spotify.Item, error)
 	SaveToLibrary(ctx context.Context, uris []string) ([]string, error)
 	RemoveFromLibrary(ctx context.Context, uris []string) ([]string, error)
 	CheckLibrary(ctx context.Context, uris []string) (map[string]bool, error)
@@ -49,6 +55,18 @@ type spotifyPlayRequest struct {
 	URI       string `json:"uri"`
 	Title     string `json:"title"`
 	Mode      string `json:"mode"`
+	Shuffle   bool   `json:"shuffle"`
+}
+
+type spotifyPlayLikedRequest struct {
+	SpeakerID string `json:"speaker_id"`
+	Mode      string `json:"mode"`
+	Shuffle   bool   `json:"shuffle"`
+}
+
+type spotifyPlayLikedResponse struct {
+	Status string `json:"status"`
+	Count  int    `json:"count"`
 }
 
 type spotifyLibraryRequest struct {
@@ -98,7 +116,7 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 
 	mux.HandleFunc("GET /api/spotify/callback", func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
-			http.Redirect(w, r, "/?spotify_error="+url.QueryEscape("spotify service is unavailable"), http.StatusFound)
+			http.Redirect(w, r, "/spotify?spotify_error="+url.QueryEscape("spotify service is unavailable"), http.StatusFound)
 			return
 		}
 		q := r.URL.Query()
@@ -107,15 +125,15 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 			if desc := strings.TrimSpace(q.Get("error_description")); desc != "" {
 				msg = desc
 			}
-			http.Redirect(w, r, "/?spotify_error="+url.QueryEscape(msg), http.StatusFound)
+			http.Redirect(w, r, "/spotify?spotify_error="+url.QueryEscape(msg), http.StatusFound)
 			return
 		}
 		if _, err := svc.CompleteCallback(r.Context(), q.Get("code"), q.Get("state")); err != nil {
 			logger.Warn("spotify oauth callback failed", "error", err)
-			http.Redirect(w, r, "/?spotify_error="+url.QueryEscape(err.Error()), http.StatusFound)
+			http.Redirect(w, r, "/spotify?spotify_error="+url.QueryEscape(err.Error()), http.StatusFound)
 			return
 		}
-		http.Redirect(w, r, "/?spotify=connected", http.StatusFound)
+		http.Redirect(w, r, "/spotify?spotify=connected", http.StatusFound)
 	})
 
 	mux.HandleFunc("POST /api/spotify/complete", func(w http.ResponseWriter, r *http.Request) {
@@ -187,6 +205,69 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 		}
 		force := r.URL.Query().Get("refresh") == "1"
 		items, err := svc.ListSavedAlbums(r.Context(), force)
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		if items == nil {
+			items = []spotify.Item{}
+		}
+		writeJSON(w, http.StatusOK, spotifyItemsResponse{Items: items}, logger)
+	})
+
+	mux.HandleFunc("GET /api/spotify/recent", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		force := r.URL.Query().Get("refresh") == "1"
+		items, err := svc.ListRecentlyPlayed(r.Context(), force)
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		if items == nil {
+			items = []spotify.Item{}
+		}
+		writeJSON(w, http.StatusOK, spotifyItemsResponse{Items: items}, logger)
+	})
+
+	mux.HandleFunc("GET /api/spotify/top-tracks", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		q := r.URL.Query()
+		force := q.Get("refresh") == "1"
+		items, err := svc.ListTopTracks(r.Context(), q.Get("time_range"), force)
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		if items == nil {
+			items = []spotify.Item{}
+		}
+		writeJSON(w, http.StatusOK, spotifyItemsResponse{Items: items}, logger)
+	})
+
+	mux.HandleFunc("GET /api/spotify/playlists/{id}/tracks", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		items, err := svc.ListPlaylistTracks(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		if items == nil {
+			items = []spotify.Item{}
+		}
+		writeJSON(w, http.StatusOK, spotifyItemsResponse{Items: items}, logger)
+	})
+
+	mux.HandleFunc("GET /api/spotify/albums/{id}/tracks", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		items, err := svc.ListAlbumTracks(r.Context(), r.PathValue("id"))
 		if err != nil {
 			writeSpotifyError(w, logger, err)
 			return
@@ -293,15 +374,71 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 		if mode == "" {
 			mode = "play"
 		}
-		if mode != "play" && mode != "queue" {
-			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "mode must be play or queue"}, logger)
+		if mode != "play" && mode != "queue" && mode != "shuffle" {
+			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "mode must be play, queue, or shuffle"}, logger)
 			return
 		}
-		if err := sonosSvc.PlaySpotify(r.Context(), req.SpeakerID, req.URI, req.Title, mode == "queue"); err != nil {
+		queueOnly := mode == "queue"
+		shuffle := !queueOnly && (mode == "shuffle" || req.Shuffle)
+		if err := sonosSvc.PlaySpotify(r.Context(), req.SpeakerID, req.URI, req.Title, queueOnly, shuffle); err != nil {
 			writeSonosError(w, logger, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok"}, logger)
+	})
+
+	mux.HandleFunc("POST /api/spotify/play-liked", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		if sonosSvc == nil {
+			writeJSON(w, http.StatusServiceUnavailable, apiErrorResponse{Error: "sonos service is unavailable"}, logger)
+			return
+		}
+		var req spotifyPlayLikedRequest
+		if !decodeJSONBody(w, r, &req, logger) {
+			return
+		}
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode == "" {
+			mode = "play"
+		}
+		if mode != "play" && mode != "queue" && mode != "shuffle" {
+			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "mode must be play, queue, or shuffle"}, logger)
+			return
+		}
+		queueOnly := mode == "queue"
+		shuffle := req.Shuffle || mode == "shuffle"
+
+		items, err := svc.ListSavedTracks(r.Context(), false)
+		if err != nil {
+			writeSpotifyError(w, logger, err)
+			return
+		}
+		tracks := make([]sonos.SpotifyTrack, 0, len(items))
+		for _, it := range items {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(it.URI)), "spotify:track:") {
+				tracks = append(tracks, sonos.SpotifyTrack{URI: it.URI, Title: it.Name})
+			}
+		}
+		if len(tracks) == 0 {
+			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "no liked songs found in your spotify library"}, logger)
+			return
+		}
+		if shuffle {
+			rand.Shuffle(len(tracks), func(i, j int) {
+				tracks[i], tracks[j] = tracks[j], tracks[i]
+			})
+		}
+		const maxLikedBatch = 25
+		if len(tracks) > maxLikedBatch {
+			tracks = tracks[:maxLikedBatch]
+		}
+		if err := sonosSvc.PlaySpotifyTracks(r.Context(), req.SpeakerID, tracks, queueOnly, shuffle); err != nil {
+			writeSonosError(w, logger, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, spotifyPlayLikedResponse{Status: "ok", Count: len(tracks)}, logger)
 	})
 }
 
@@ -320,6 +457,8 @@ func writeSpotifyError(w http.ResponseWriter, logger *slog.Logger, err error) {
 			switch apiErr.StatusCode {
 			case http.StatusForbidden:
 				status = http.StatusForbidden
+			case http.StatusNotFound:
+				status = http.StatusNotFound
 			case http.StatusTooManyRequests:
 				status = http.StatusTooManyRequests
 			}

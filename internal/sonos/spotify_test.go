@@ -98,7 +98,7 @@ func TestManagerPlaySpotifyPlayAndQueue(t *testing.T) {
 
 	ctx := context.Background()
 	// Kitchen is a follower in Living Room's group; PlaySpotify should route to Living Room coordinator.
-	if err := mgr.PlaySpotify(ctx, "RINCON_KITCHEN01400", "spotify:playlist:abc123", "Morning Mix", false); err != nil {
+	if err := mgr.PlaySpotify(ctx, "RINCON_KITCHEN01400", "spotify:playlist:abc123", "Morning Mix", false, false); err != nil {
 		t.Fatalf("PlaySpotify play failed: %v", err)
 	}
 
@@ -119,7 +119,7 @@ func TestManagerPlaySpotifyPlayAndQueue(t *testing.T) {
 	}
 
 	// Queue-only should only call AddURIToQueue without clearing queue or restarting transport.
-	if err := mgr.PlaySpotify(ctx, "RINCON_OFFICE01400", "https://open.spotify.com/track/XYZ987?si=1", "Track One", true); err != nil {
+	if err := mgr.PlaySpotify(ctx, "RINCON_OFFICE01400", "https://open.spotify.com/track/XYZ987?si=1", "Track One", true, false); err != nil {
 		t.Fatalf("PlaySpotify queue failed: %v", err)
 	}
 
@@ -145,7 +145,7 @@ func TestManagerPlaySpotifyAutoDetectAndFallback(t *testing.T) {
 			DiscoverFunc: func(context.Context) ([]string, error) { return lan.addrs(), nil },
 			Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
-		if err := mgr.PlaySpotify(context.Background(), "RINCON_OFFICE01400", "spotify:album:ALB1", "Test Album", true); err != nil {
+		if err := mgr.PlaySpotify(context.Background(), "RINCON_OFFICE01400", "spotify:album:ALB1", "Test Album", true, false); err != nil {
 			t.Fatalf("PlaySpotify failed: %v", err)
 		}
 		lan.mu.Lock()
@@ -196,10 +196,10 @@ func TestManagerPlaySpotifyAutoDetectAndFallback(t *testing.T) {
 		})
 
 		ctx := context.Background()
-		if err := mgr.PlaySpotify(ctx, "RINCON_1", "spotify:track:T1", "Track 1", true); err != nil {
+		if err := mgr.PlaySpotify(ctx, "RINCON_1", "spotify:track:T1", "Track 1", true, false); err != nil {
 			t.Fatalf("first PlaySpotify failed: %v", err)
 		}
-		if err := mgr.PlaySpotify(ctx, "RINCON_1", "spotify:track:T2", "Track 2", true); err != nil {
+		if err := mgr.PlaySpotify(ctx, "RINCON_1", "spotify:track:T2", "Track 2", true, false); err != nil {
 			t.Fatalf("second PlaySpotify failed: %v", err)
 		}
 

@@ -38,6 +38,7 @@ type Status struct {
 	AuthMode       string   `json:"auth_mode,omitempty"`
 	Scopes         []string `json:"scopes,omitempty"`
 	LibraryEnabled bool     `json:"library_enabled"`
+	HistoryEnabled bool     `json:"history_enabled"`
 	Message        string   `json:"message,omitempty"`
 }
 
@@ -50,4 +51,6 @@ type Item struct {
 	Subtitle   string `json:"subtitle,omitempty"`
 	ImageURL   string `json:"image_url,omitempty"`
 	TrackCount int    `json:"track_count,omitempty"`
+	DurationMS int    `json:"duration_ms,omitempty"`
+	PlayedAt   string `json:"played_at,omitempty"`
 }
