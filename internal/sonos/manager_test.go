@@ -22,12 +22,18 @@ type fakeSpeakerState struct {
 	coordID    string
 	groupID    string
 	volume     int
-	playState  string
-	playMode   string
-	currentURI string
-	currentMD  string
-	queue      []string
-	actions    []string
+	playState    string
+	playMode     string
+	currentURI   string
+	currentMD    string
+	posTrack     int
+	posDuration  string
+	posRelTime   string
+	posTrackURI  string
+	posTrackMeta string
+	queue        []string
+	queueItems   []fakeBrowseItem
+	actions      []string
 }
 
 type fakeSonosLAN struct {
@@ -41,12 +47,15 @@ type fakeSonosLAN struct {
 }
 
 type fakeBrowseItem struct {
-	id    string
-	title string
-	uri   string
-	typ   string
-	resMD string
-	art   string
+	id       string
+	title    string
+	creator  string
+	album    string
+	duration string
+	uri      string
+	typ      string
+	resMD    string
+	art      string
 }
 
 func newFakeSonosLAN(t *testing.T) *fakeSonosLAN {
@@ -160,15 +169,22 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 			return
 		}
 		var items []fakeBrowseItem
-		if env.Body.Browse.ObjectID == "FV:2" {
+		total := 0
+		switch env.Body.Browse.ObjectID {
+		case "FV:2":
 			items = lan.favItems
-		} else if env.Body.Browse.ObjectID == "R:0/0" {
+			total = len(items)
+		case "R:0/0":
 			items = lan.radioItems
+			total = len(items)
+		case "Q:0":
+			items = sp.queueItems
+			total = len(items)
 		}
 		didl := buildDIDLResult(items)
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:ContentDirectory:1", "Browse",
 			fmt.Sprintf("<Result>%s</Result><NumberReturned>%d</NumberReturned><TotalMatches>%d</TotalMatches>",
-				xmlEscape(didl), len(items), len(items)))
+				xmlEscape(didl), len(items), total))
 
 	case strings.Contains(soapAction, "#SetAVTransportURI"):
 		var env struct {
@@ -195,7 +211,27 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 	case strings.Contains(soapAction, "#RemoveAllTracksFromQueue"):
 		sp.actions = append(sp.actions, "RemoveAllTracksFromQueue")
 		sp.queue = nil
+		sp.queueItems = nil
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "RemoveAllTracksFromQueue", "")
+
+	case strings.Contains(soapAction, "#RemoveTrackFromQueue"):
+		var env struct {
+			Body struct {
+				Req struct {
+					ObjectID string `xml:"ObjectID"`
+				} `xml:"RemoveTrackFromQueue"`
+			} `xml:"Body"`
+		}
+		_ = xml.Unmarshal(body, &env)
+		sp.actions = append(sp.actions, "RemoveTrackFromQueue:"+env.Body.Req.ObjectID)
+		kept := sp.queueItems[:0]
+		for _, it := range sp.queueItems {
+			if it.id != env.Body.Req.ObjectID {
+				kept = append(kept, it)
+			}
+		}
+		sp.queueItems = kept
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "RemoveTrackFromQueue", "")
 
 	case strings.Contains(soapAction, "#AddURIToQueue"):
 		var env struct {
@@ -288,7 +324,9 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 			"<CurrentURI>"+xmlEscape(sp.currentURI)+"</CurrentURI><CurrentURIMetaData>"+xmlEscape(sp.currentMD)+"</CurrentURIMetaData>")
 
 	case strings.Contains(soapAction, "#GetPositionInfo"):
-		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "GetPositionInfo", "<TrackMetaData></TrackMetaData>")
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "GetPositionInfo",
+			fmt.Sprintf("<Track>%d</Track><TrackDuration>%s</TrackDuration><TrackMetaData>%s</TrackMetaData><TrackURI>%s</TrackURI><RelTime>%s</RelTime>",
+				sp.posTrack, xmlEscape(sp.posDuration), xmlEscape(sp.posTrackMeta), xmlEscape(sp.posTrackURI), xmlEscape(sp.posRelTime)))
 
 	case strings.Contains(soapAction, "#GetVolume"):
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:RenderingControl:1", "GetVolume",
@@ -337,13 +375,23 @@ func buildDIDLResult(items []fakeBrowseItem) string {
 	b.WriteString(`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">`)
 	for _, it := range items {
 		fmt.Fprintf(&b, `<item id="%s" restricted="true"><dc:title>%s</dc:title>`, xmlEscape(it.id), xmlEscape(it.title))
+		if it.creator != "" {
+			fmt.Fprintf(&b, `<dc:creator>%s</dc:creator>`, xmlEscape(it.creator))
+		}
+		if it.album != "" {
+			fmt.Fprintf(&b, `<upnp:album>%s</upnp:album>`, xmlEscape(it.album))
+		}
 		if it.art != "" {
 			fmt.Fprintf(&b, `<upnp:albumArtURI>%s</upnp:albumArtURI>`, xmlEscape(it.art))
 		}
 		if it.typ != "" {
 			fmt.Fprintf(&b, `<r:type>%s</r:type>`, xmlEscape(it.typ))
 		}
-		fmt.Fprintf(&b, `<res>%s</res>`, xmlEscape(it.uri))
+		if it.duration != "" {
+			fmt.Fprintf(&b, `<res duration="%s">%s</res>`, xmlEscape(it.duration), xmlEscape(it.uri))
+		} else {
+			fmt.Fprintf(&b, `<res>%s</res>`, xmlEscape(it.uri))
+		}
 		if it.resMD != "" {
 			fmt.Fprintf(&b, `<r:resMD>%s</r:resMD>`, xmlEscape(it.resMD))
 		}
@@ -605,10 +653,10 @@ func TestManager_PlayModeAndShuffle(t *testing.T) {
 	}
 
 	// PlaySpotifyTracks validates URIs up front without clearing the queue on error.
-	if err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", nil, false, true); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", nil, false, true); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for empty tracks, got %v", err)
 	}
-	if err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", []SpotifyTrack{{URI: "spotify:playlist:NOTATRACK", Title: "Bad"}}, false, true); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", []SpotifyTrack{{URI: "spotify:playlist:NOTATRACK", Title: "Bad"}}, false, true); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for non-track URI, got %v", err)
 	}
 	lan.mu.Lock()
@@ -624,8 +672,9 @@ func TestManager_PlayModeAndShuffle(t *testing.T) {
 		{URI: "spotify:track:TR2", Title: "Song 2"},
 		{URI: "spotify:track:TR3", Title: "Song 3"},
 	}
-	if err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", tracks, false, true); err != nil {
-		t.Fatalf("PlaySpotifyTracks failed: %v", err)
+	added, err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", tracks, false, true)
+	if err != nil || added != 3 {
+		t.Fatalf("PlaySpotifyTracks failed: added=%d err=%v", added, err)
 	}
 	lan.mu.Lock()
 	officeActions := slices.Clone(lan.speakers["RINCON_OFFICE01400"].actions)
@@ -644,73 +693,119 @@ func TestManager_PlayModeAndShuffle(t *testing.T) {
 	}
 }
 
-func TestToSonosRadioURIAndPlayStream(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"http://192.168.1.50:8080/stream/spotify.mp3", "x-rincon-mp3radio://192.168.1.50:8080/stream/spotify.mp3"},
-		{"HTTP://10.0.0.5/stream/spotify.mp3", "x-rincon-mp3radio://10.0.0.5/stream/spotify.mp3"},
-		{"https://audio.example.com/stream.mp3", "x-rincon-mp3radio://https://audio.example.com/stream.mp3"},
-		{"x-rincon-mp3radio://192.168.1.50/stream/spotify.mp3", "x-rincon-mp3radio://192.168.1.50/stream/spotify.mp3"},
-	}
-	for _, tc := range cases {
-		if got := toSonosRadioURI(tc.in); got != tc.want {
-			t.Errorf("toSonosRadioURI(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-
+func TestManager_CurrentTrackSeekAndQueueOperations(t *testing.T) {
 	lan := newFakeSonosLAN(t)
-	mgr := newTestManager(lan)
-	mgr.cfg.StreamPort = "8081"
-	ctx := context.Background()
-
-	// PlayStream routes to coordinator even when member speaker is targeted.
-	coordID, err := mgr.PlayStream(ctx, "RINCON_KITCHEN01400", "", "Spotify & Friends")
-	if err != nil {
-		t.Fatalf("PlayStream (derived URL) failed: %v", err)
-	}
-	if coordID != "RINCON_LIVING01400" {
-		t.Fatalf("expected coordinator RINCON_LIVING01400, got %q", coordID)
-	}
-
 	lan.mu.Lock()
 	living := lan.speakers["RINCON_LIVING01400"]
-	livingURI := living.currentURI
-	livingMD := living.currentMD
-	livingActions := slices.Clone(living.actions)
-	kitchenActions := slices.Clone(lan.speakers["RINCON_KITCHEN01400"].actions)
-	lan.speakers["RINCON_LIVING01400"].actions = nil
+	living.currentURI = "x-rincon-queue:RINCON_LIVING01400#0"
+	living.posTrack = 2
+	living.posDuration = "0:03:45"
+	living.posRelTime = "0:01:15"
+	living.posTrackURI = "x-sonos-spotify:spotify%3atrack%3aTR2?sid=12&flags=8232&sn=2"
+	living.posTrackMeta = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">` +
+		`<item id="-1"><dc:title>Track Two</dc:title><dc:creator>Artist B</dc:creator><upnp:album>Album B</upnp:album><upnp:albumArtURI>/getaa?u=tr2</upnp:albumArtURI></item></DIDL-Lite>`
+	living.queueItems = []fakeBrowseItem{
+		{
+			id:       "Q:0/1",
+			title:    "Track One",
+			creator:  "Artist A",
+			album:    "Album A",
+			duration: "0:03:00",
+			uri:      "x-sonos-spotify:spotify%3atrack%3aTR1?sid=12&flags=8232&sn=2",
+		},
+		{
+			id:       "Q:0/2",
+			title:    "Track Two",
+			creator:  "Artist B",
+			album:    "Album B",
+			duration: "0:03:45",
+			uri:      "x-sonos-spotify:spotify%3atrack%3aTR2?sid=12&flags=8232&sn=2",
+		},
+	}
 	lan.mu.Unlock()
 
-	if len(kitchenActions) != 0 {
-		t.Fatalf("expected no direct actions on member speaker, got %v", kitchenActions)
-	}
-	if !strings.HasPrefix(livingURI, "x-rincon-mp3radio://") || !strings.Contains(livingURI, ":8081/stream/spotify.mp3") {
-		t.Fatalf("unexpected derived stream URI: %q", livingURI)
-	}
-	if !strings.Contains(livingMD, "object.item.audioItem.audioBroadcast") || !strings.Contains(livingMD, "Spotify &amp; Friends") || !strings.Contains(livingMD, "SA_RINCON65031_") {
-		t.Fatalf("unexpected broadcast metadata: %s", livingMD)
-	}
-	if len(livingActions) != 2 || !strings.HasPrefix(livingActions[0], "SetAVTransportURI:x-rincon-mp3radio://") || livingActions[1] != "Play" {
-		t.Fatalf("unexpected coordinator actions: %v", livingActions)
-	}
+	mgr := newTestManager(lan)
+	ctx := context.Background()
 
-	// Explicit stream URL override is converted and propagated into Group.CurrentURI.
-	if _, err := mgr.PlayStream(ctx, "RINCON_OFFICE01400", "http://192.168.1.99:8080/stream/spotify.mp3", "Spotify"); err != nil {
-		t.Fatalf("PlayStream (explicit URL) failed: %v", err)
-	}
-	state, err := mgr.GetState(ctx, false)
+	// GetState populates Group.CurrentTrack with resolved album art and timing.
+	st, err := mgr.GetState(ctx, false)
 	if err != nil {
 		t.Fatalf("GetState failed: %v", err)
 	}
-	var officeURI string
-	for _, g := range state.Groups {
-		if g.CoordinatorID == "RINCON_OFFICE01400" {
-			officeURI = g.CurrentURI
+	var livingGroup Group
+	for _, g := range st.Groups {
+		if g.CoordinatorID == "RINCON_LIVING01400" {
+			livingGroup = g
 		}
 	}
-	if officeURI != "x-rincon-mp3radio://192.168.1.99:8080/stream/spotify.mp3" {
-		t.Fatalf("expected Group.CurrentURI to reflect stream URI, got %q", officeURI)
+	if livingGroup.CurrentTrack == nil || livingGroup.CurrentTrack.Title != "Track Two" ||
+		livingGroup.CurrentTrack.SpotifyURI != "spotify:track:TR2" ||
+		livingGroup.CurrentTrack.QueueIndex != 2 ||
+		livingGroup.CurrentTrack.PositionMs != 75000 || livingGroup.CurrentTrack.DurationMs != 225000 {
+		t.Fatalf("unexpected Group.CurrentTrack: %+v", livingGroup.CurrentTrack)
+	}
+
+	// Seek routes to coordinator via REL_TIME and rejects negative positions.
+	if err := mgr.Seek(ctx, "RINCON_KITCHEN01400", -1); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for negative seek, got %v", err)
+	}
+	if err := mgr.Seek(ctx, "RINCON_KITCHEN01400", 95000); err != nil {
+		t.Fatalf("Seek failed: %v", err)
+	}
+
+	// GetQueue routes to coordinator and returns current_position and items.
+	q, err := mgr.GetQueue(ctx, "RINCON_KITCHEN01400")
+	if err != nil {
+		t.Fatalf("GetQueue failed: %v", err)
+	}
+	if q.CoordinatorID != "RINCON_LIVING01400" || q.CurrentPosition != 2 || q.Total != 2 || len(q.Items) != 2 {
+		t.Fatalf("unexpected queue response: %+v", q)
+	}
+
+	// PlayQueueTrack validates position >= 1 and runs SetAVTransportURI + Seek TRACK_NR + Play.
+	if err := mgr.PlayQueueTrack(ctx, "RINCON_KITCHEN01400", 0); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for position 0, got %v", err)
+	}
+	if err := mgr.PlayQueueTrack(ctx, "RINCON_KITCHEN01400", 1); err != nil {
+		t.Fatalf("PlayQueueTrack failed: %v", err)
+	}
+
+	// RemoveQueueTrack removes Q:0/1.
+	if err := mgr.RemoveQueueTrack(ctx, "RINCON_KITCHEN01400", 1); err != nil {
+		t.Fatalf("RemoveQueueTrack failed: %v", err)
+	}
+
+	// ClearQueue removes all tracks.
+	if err := mgr.ClearQueue(ctx, "RINCON_KITCHEN01400"); err != nil {
+		t.Fatalf("ClearQueue failed: %v", err)
+	}
+
+	lan.mu.Lock()
+	livingActions := slices.Clone(lan.speakers["RINCON_LIVING01400"].actions)
+	kitchenActions := slices.Clone(lan.speakers["RINCON_KITCHEN01400"].actions)
+	lan.mu.Unlock()
+	if len(kitchenActions) != 0 {
+		t.Fatalf("expected all commands routed to coordinator, got kitchen=%v", kitchenActions)
+	}
+	wantActions := []string{
+		"Seek:REL_TIME:0:01:35",
+		"SetAVTransportURI:x-rincon-queue:RINCON_LIVING01400#0",
+		"Seek:TRACK_NR:1",
+		"Play",
+		"RemoveTrackFromQueue:Q:0/1",
+		"RemoveAllTracksFromQueue",
+	}
+	if !slices.Equal(livingActions, wantActions) {
+		t.Fatalf("unexpected coordinator actions:\ngot:  %v\nwant: %v", livingActions, wantActions)
+	}
+
+	// PlaySpotifyTracks supports up to 50 tracks per batch.
+	batch := make([]SpotifyTrack, 55)
+	for i := range batch {
+		batch[i] = SpotifyTrack{URI: fmt.Sprintf("spotify:track:T%02d", i), Title: fmt.Sprintf("Song %d", i)}
+	}
+	count, err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", batch, true, false)
+	if err != nil || count != 50 {
+		t.Fatalf("expected 50 tracks enqueued, got count=%d err=%v", count, err)
 	}
 }

@@ -53,7 +53,7 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 }
 
 // NewHandler builds the HTTP handler with routes and lightweight request logging.
-func NewHandler(info BuildInfo, sonosSvc SonosService, spotifySvc SpotifyService, connectSvc ConnectService, logger *slog.Logger) http.Handler {
+func NewHandler(info BuildInfo, sonosSvc SonosService, spotifySvc SpotifyService, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -93,9 +93,8 @@ func NewHandler(info BuildInfo, sonosSvc SonosService, spotifySvc SpotifyService
 		_, _ = buf.WriteTo(w)
 	})
 
-	registerSonosRoutes(mux, sonosSvc, connectSvc, logger)
-	registerSpotifyRoutes(mux, spotifySvc, sonosSvc, connectSvc, logger)
-	registerConnectRoutes(mux, connectSvc, sonosSvc, logger)
+	registerSonosRoutes(mux, sonosSvc, logger)
+	registerSpotifyRoutes(mux, spotifySvc, sonosSvc, logger)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -144,10 +143,10 @@ func serveStaticFile(fsPath, contentType string) http.HandlerFunc {
 }
 
 // NewServer constructs an *http.Server configured with defensive timeouts for LAN serving.
-func NewServer(addr string, info BuildInfo, sonosSvc SonosService, spotifySvc SpotifyService, connectSvc ConnectService, logger *slog.Logger) *http.Server {
+func NewServer(addr string, info BuildInfo, sonosSvc SonosService, spotifySvc SpotifyService, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           NewHandler(info, sonosSvc, spotifySvc, connectSvc, logger),
+		Handler:           NewHandler(info, sonosSvc, spotifySvc, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,

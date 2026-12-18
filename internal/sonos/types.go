@@ -59,17 +59,52 @@ func (s Speaker) Addr() string {
 	return fmt.Sprintf("%s:%d", s.IP, port)
 }
 
+// CurrentTrack describes the active track metadata and playback position on a Sonos group.
+type CurrentTrack struct {
+	Title       string `json:"title,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Album       string `json:"album,omitempty"`
+	AlbumArtURI string `json:"album_art_uri,omitempty"`
+	TrackURI    string `json:"track_uri,omitempty"`
+	SpotifyURI  string `json:"spotify_uri,omitempty"`
+	QueueIndex  int    `json:"queue_index,omitempty"`
+	PositionMs  int64  `json:"position_ms,omitempty"`
+	DurationMs  int64  `json:"duration_ms,omitempty"`
+}
+
 // Group describes a Sonos zone group led by a coordinator speaker.
 type Group struct {
-	ID              string    `json:"id"`
-	CoordinatorID   string    `json:"coordinator_id"`
-	CoordinatorName string    `json:"coordinator_name"`
-	MemberIDs       []string  `json:"member_ids"`
-	Members         []Speaker `json:"members"`
-	PlaybackState   string    `json:"playback_state,omitempty"`
-	NowPlaying      string    `json:"now_playing,omitempty"`
-	CurrentURI      string    `json:"current_uri,omitempty"`
-	PlayMode        string    `json:"play_mode,omitempty"`
+	ID              string        `json:"id"`
+	CoordinatorID   string        `json:"coordinator_id"`
+	CoordinatorName string        `json:"coordinator_name"`
+	MemberIDs       []string      `json:"member_ids"`
+	Members         []Speaker     `json:"members"`
+	PlaybackState   string        `json:"playback_state,omitempty"`
+	NowPlaying      string        `json:"now_playing,omitempty"`
+	CurrentURI      string        `json:"current_uri,omitempty"`
+	PlayMode        string        `json:"play_mode,omitempty"`
+	CurrentTrack    *CurrentTrack `json:"current_track,omitempty"`
+}
+
+// QueueItem describes a single entry in a Sonos speaker's Q:0 playback queue.
+type QueueItem struct {
+	Position    int    `json:"position"`
+	ObjectID    string `json:"object_id"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist,omitempty"`
+	Album       string `json:"album,omitempty"`
+	AlbumArtURI string `json:"album_art_uri,omitempty"`
+	URI         string `json:"uri,omitempty"`
+	SpotifyURI  string `json:"spotify_uri,omitempty"`
+	DurationMs  int64  `json:"duration_ms,omitempty"`
+}
+
+// Queue represents the current Sonos Q:0 playback queue for a group coordinator.
+type Queue struct {
+	CoordinatorID   string      `json:"coordinator_id"`
+	CurrentPosition int         `json:"current_position"`
+	Total           int         `json:"total"`
+	Items           []QueueItem `json:"items"`
 }
 
 // State represents the current Sonos topology and playback/volume state.

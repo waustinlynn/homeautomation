@@ -131,11 +131,14 @@ func parseZoneGroupState(rawXML string) ([]Speaker, []Group, error) {
 type didlEntry struct {
 	ID          string
 	Title       string
+	Creator     string
+	Album       string
 	Class       string
 	AlbumArtURI string
 	Description string
 	Type        string
 	URI         string
+	Duration    string
 	ResMD       string
 }
 
@@ -257,6 +260,14 @@ func decodeDIDLNode(dec *xml.Decoder, start xml.StartElement) (didlEntry, error)
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if t.Name.Local == "res" && entry.Duration == "" {
+				for _, attr := range t.Attr {
+					if attr.Name.Local == "duration" {
+						entry.Duration = attr.Value
+						break
+					}
+				}
+			}
 			var val string
 			if err := dec.DecodeElement(&val, &t); err != nil {
 				return entry, err
@@ -265,6 +276,14 @@ func decodeDIDLNode(dec *xml.Decoder, start xml.StartElement) (didlEntry, error)
 			case "title":
 				if entry.Title == "" {
 					entry.Title = val
+				}
+			case "creator":
+				if entry.Creator == "" {
+					entry.Creator = val
+				}
+			case "album":
+				if entry.Album == "" {
+					entry.Album = val
 				}
 			case "class":
 				if entry.Class == "" {
@@ -398,4 +417,169 @@ func isContainerStation(st Station) bool {
 		return true
 	}
 	return false
+}
+
+func resolveAlbumArtURI(raw, speakerBaseURL string) string {
+	art := strings.TrimSpace(raw)
+	if strings.HasPrefix(art, "/") {
+		baseURL := strings.TrimRight(speakerBaseURL, "/")
+		if baseURL != "" {
+			return baseURL + art
+		}
+	}
+	return art
+}
+
+func parseSonosDurationMs(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "NOT_IMPLEMENTED") {
+		return 0
+	}
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		s = s[:dot]
+	}
+	parts := strings.Split(s, ":")
+	var h, m, sec int64
+	var err error
+	switch len(parts) {
+	case 3:
+		h, err = strconv.ParseInt(parts[0], 10, 64)
+		if err != nil || h < 0 {
+			return 0
+		}
+		m, err = strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || m < 0 {
+			return 0
+		}
+		sec, err = strconv.ParseInt(parts[2], 10, 64)
+		if err != nil || sec < 0 {
+			return 0
+		}
+	case 2:
+		m, err = strconv.ParseInt(parts[0], 10, 64)
+		if err != nil || m < 0 {
+			return 0
+		}
+		sec, err = strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || sec < 0 {
+			return 0
+		}
+	default:
+		return 0
+	}
+	totalMs := (h*3600 + m*60 + sec) * 1000
+	if totalMs <= 0 {
+		return 0
+	}
+	return totalMs
+}
+
+func formatSonosDuration(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	totalSec := ms / 1000
+	h := totalSec / 3600
+	m := (totalSec % 3600) / 60
+	s := totalSec % 60
+	return fmt.Sprintf("%d:%02d:%02d", h, m, s)
+}
+
+func extractSpotifyTrackURI(sonosURI string) string {
+	s := strings.TrimSpace(sonosURI)
+	if s == "" {
+		return ""
+	}
+	if q := strings.IndexByte(s, '?'); q >= 0 {
+		s = s[:q]
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "x-sonos-spotify:") {
+		s = s[len("x-sonos-spotify:"):]
+	}
+	if unescaped, err := url.QueryUnescape(s); err == nil {
+		s = unescaped
+	}
+	ref, err := ParseSpotifyURI(s)
+	if err != nil || ref.Kind != "track" {
+		return ""
+	}
+	return "spotify:track:" + ref.ID
+}
+
+func parseCurrentTrack(pos positionInfo, currentURI, speakerBaseURL string) *CurrentTrack {
+	ct := &CurrentTrack{
+		TrackURI:   strings.TrimSpace(pos.TrackURI),
+		SpotifyURI: extractSpotifyTrackURI(pos.TrackURI),
+		PositionMs: parseSonosDurationMs(pos.RelTime),
+		DurationMs: parseSonosDurationMs(pos.TrackDuration),
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(currentURI)), "x-rincon-queue:") && pos.Track > 0 {
+		ct.QueueIndex = pos.Track
+	}
+
+	meta := strings.TrimSpace(pos.TrackMetaData)
+	if meta != "" && !strings.EqualFold(meta, "NOT_IMPLEMENTED") {
+		if entries, err := parseDIDLEntries(meta); err == nil && len(entries) > 0 {
+			e := entries[0]
+			ct.Title = cleanDisplayText(e.Title)
+			ct.Artist = strings.TrimSpace(e.Creator)
+			ct.Album = strings.TrimSpace(e.Album)
+			ct.AlbumArtURI = resolveAlbumArtURI(e.AlbumArtURI, speakerBaseURL)
+			if ct.TrackURI == "" {
+				ct.TrackURI = strings.TrimSpace(e.URI)
+				if ct.SpotifyURI == "" {
+					ct.SpotifyURI = extractSpotifyTrackURI(ct.TrackURI)
+				}
+			}
+			if ct.DurationMs == 0 {
+				ct.DurationMs = parseSonosDurationMs(e.Duration)
+			}
+		}
+	}
+
+	if ct.Title == "" && ct.Artist == "" && ct.TrackURI == "" && ct.DurationMs == 0 {
+		return nil
+	}
+	return ct
+}
+
+func parseDIDLQueueItems(resultXML, speakerBaseURL string, startPos int) ([]QueueItem, error) {
+	entries, err := parseDIDLEntries(resultXML)
+	if err != nil {
+		return nil, err
+	}
+	if startPos <= 0 {
+		startPos = 1
+	}
+	items := make([]QueueItem, 0, len(entries))
+	for i, e := range entries {
+		pos := startPos + i
+		objID := strings.TrimSpace(e.ID)
+		if strings.HasPrefix(objID, "Q:0/") {
+			if n, convErr := strconv.Atoi(strings.TrimPrefix(objID, "Q:0/")); convErr == nil && n > 0 {
+				pos = n
+			}
+		}
+		if objID == "" {
+			objID = fmt.Sprintf("Q:0/%d", pos)
+		}
+		uri := strings.TrimSpace(e.URI)
+		title := strings.TrimSpace(e.Title)
+		if title == "" {
+			title = uri
+		}
+		items = append(items, QueueItem{
+			Position:    pos,
+			ObjectID:    objID,
+			Title:       title,
+			Artist:      strings.TrimSpace(e.Creator),
+			Album:       strings.TrimSpace(e.Album),
+			AlbumArtURI: resolveAlbumArtURI(e.AlbumArtURI, speakerBaseURL),
+			URI:         uri,
+			SpotifyURI:  extractSpotifyTrackURI(uri),
+			DurationMs:  parseSonosDurationMs(e.Duration),
+		})
+	}
+	return items, nil
 }

@@ -408,6 +408,73 @@ button.btn-icon-danger:hover:not(:disabled) {
   box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
 }
 
+.groups-list.is-collapsed-mode {
+  gap: 0.5rem;
+}
+
+.group-card.is-collapsed {
+  padding: 0.45rem 0.8rem;
+  cursor: pointer;
+}
+
+.collapsed-members {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.collapsed-member-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(150px, 220px);
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 34px;
+}
+
+button.collapsed-speaker-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.2rem 0.3rem;
+  margin: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-align: left;
+}
+
+button.collapsed-speaker-toggle:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.08);
+  color: var(--accent);
+}
+
+.collapsed-chevron {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+button.collapsed-speaker-toggle:hover:not(:disabled) .collapsed-chevron {
+  color: var(--accent);
+}
+
+.collapsed-chevron-spacer {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.collapsed-speaker-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .group-head {
   display: flex;
   justify-content: space-between;
@@ -1375,19 +1442,10 @@ dd {
   }
 }
 
-/* Spotify Connect Now Playing, Queue, and Pairing */
-.connect-banner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  padding: 0.65rem 0.85rem;
+/* Sonos Now Playing & Queue */
+#sonos-now-playing.now-playing-bar {
+  margin-top: 0;
   margin-bottom: 0.9rem;
-  border-radius: 8px;
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  background: var(--accent-dim);
-  font-size: 0.83rem;
 }
 
 .now-playing-bar {
@@ -1464,11 +1522,6 @@ dd {
   margin-top: 0.15rem;
 }
 
-.pill.autoplay {
-  background: rgba(56, 189, 248, 0.18);
-  color: var(--accent);
-}
-
 .np-progress-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -1513,9 +1566,30 @@ dd {
   border-top: 1px solid var(--border);
   padding-top: 0.75rem;
   display: grid;
-  gap: 0.75rem;
-  max-height: 280px;
+  gap: 0.55rem;
+  max-height: 320px;
   overflow-y: auto;
+}
+
+.np-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.np-queue-header-title {
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.np-queue-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 
 .np-queue-empty {
@@ -1530,23 +1604,29 @@ dd {
   gap: 0.35rem;
 }
 
-.np-queue-group-title {
-  font-size: 0.74rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted);
-  font-weight: 600;
-}
-
 .np-queue-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.65rem;
+  gap: 0.55rem;
   padding: 0.4rem 0.55rem;
   border-radius: 6px;
   background: var(--surface-alt);
   border: 1px solid var(--border);
+}
+
+.np-queue-row.is-current {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.np-queue-pos {
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  min-width: 1.5rem;
+  text-align: right;
+  flex-shrink: 0;
 }
 
 .np-queue-info {
@@ -1573,29 +1653,11 @@ dd {
   color: var(--muted);
 }
 
-.pairing-code-box {
+.np-queue-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  padding: 0.6rem 0.8rem;
-  border-radius: 7px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-}
-
-.pairing-code-label {
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
-.pairing-code-value {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 1.2rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  color: var(--accent);
+  gap: 0.3rem;
+  flex-shrink: 0;
 }
 
 @media (max-width: 640px) {
@@ -1625,5 +1687,21 @@ dd {
 
   .np-side-controls {
     justify-content: space-between;
+  }
+
+  .group-card.is-collapsed {
+    padding: 0.45rem 0.7rem;
+  }
+
+  .collapsed-member-row {
+    grid-template-columns: minmax(0, 1fr) minmax(135px, 56%);
+    gap: 0.5rem;
+    min-height: 38px;
+  }
+
+  button.collapsed-speaker-toggle {
+    min-height: 38px;
+    padding: 0.2rem 0.25rem;
+    font-size: 0.88rem;
   }
 }

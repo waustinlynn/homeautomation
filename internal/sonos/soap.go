@@ -188,6 +188,12 @@ func removeAllTracksFromQueue(ctx context.Context, client *http.Client, addr str
 	return err
 }
 
+func removeTrackFromQueue(ctx context.Context, client *http.Client, addr, objectID string) error {
+	args := fmt.Sprintf(`<InstanceID>0</InstanceID><ObjectID>%s</ObjectID><UpdateID>0</UpdateID>`, xmlEscape(objectID))
+	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "RemoveTrackFromQueue", args)
+	return err
+}
+
 func addURIToQueue(ctx context.Context, client *http.Client, addr, uri, metadata string) (int, error) {
 	args := fmt.Sprintf(
 		`<InstanceID>0</InstanceID>`+
@@ -248,6 +254,12 @@ func seekTrack(ctx context.Context, client *http.Client, addr string, trackNum i
 	return err
 }
 
+func seekTime(ctx context.Context, client *http.Client, addr, relTime string) error {
+	args := fmt.Sprintf(`<InstanceID>0</InstanceID><Unit>REL_TIME</Unit><Target>%s</Target>`, xmlEscape(relTime))
+	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "Seek", args)
+	return err
+}
+
 func getTransportInfo(ctx context.Context, client *http.Client, addr string) (string, error) {
 	body, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "GetTransportInfo", `<InstanceID>0</InstanceID>`)
 	if err != nil {
@@ -285,22 +297,40 @@ func getMediaInfo(ctx context.Context, client *http.Client, addr string) (string
 	return env.Body.Resp.CurrentURI, env.Body.Resp.CurrentURIMetaData, nil
 }
 
-func getPositionInfo(ctx context.Context, client *http.Client, addr string) (string, error) {
+type positionInfo struct {
+	Track         int
+	TrackDuration string
+	TrackMetaData string
+	TrackURI      string
+	RelTime       string
+}
+
+func getPositionInfo(ctx context.Context, client *http.Client, addr string) (positionInfo, error) {
 	body, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "GetPositionInfo", `<InstanceID>0</InstanceID>`)
 	if err != nil {
-		return "", err
+		return positionInfo{}, err
 	}
 	var env struct {
 		Body struct {
 			Resp struct {
+				Track         int    `xml:"Track"`
+				TrackDuration string `xml:"TrackDuration"`
 				TrackMetaData string `xml:"TrackMetaData"`
+				TrackURI      string `xml:"TrackURI"`
+				RelTime       string `xml:"RelTime"`
 			} `xml:"GetPositionInfoResponse"`
 		} `xml:"Body"`
 	}
 	if err := xml.Unmarshal(body, &env); err != nil {
-		return "", fmt.Errorf("decode GetPositionInfo response: %w", err)
+		return positionInfo{}, fmt.Errorf("decode GetPositionInfo response: %w", err)
 	}
-	return env.Body.Resp.TrackMetaData, nil
+	return positionInfo{
+		Track:         env.Body.Resp.Track,
+		TrackDuration: strings.TrimSpace(env.Body.Resp.TrackDuration),
+		TrackMetaData: env.Body.Resp.TrackMetaData,
+		TrackURI:      strings.TrimSpace(env.Body.Resp.TrackURI),
+		RelTime:       strings.TrimSpace(env.Body.Resp.RelTime),
+	}, nil
 }
 
 func getVolume(ctx context.Context, client *http.Client, addr string) (int, error) {

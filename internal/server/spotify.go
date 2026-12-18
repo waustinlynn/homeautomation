@@ -72,7 +72,6 @@ type spotifyPlayLikedRequest struct {
 type spotifyPlayLikedResponse struct {
 	Status string `json:"status"`
 	Count  int    `json:"count"`
-	Engine string `json:"engine,omitempty"`
 }
 
 type spotifyLibraryRequest struct {
@@ -89,7 +88,7 @@ type spotifyLibraryContainsResponse struct {
 	Saved map[string]bool `json:"saved"`
 }
 
-func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc SonosService, connectSvc ConnectService, logger *slog.Logger) {
+func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc SonosService, logger *slog.Logger) {
 	requireSvc := func(w http.ResponseWriter) bool {
 		if svc != nil {
 			return true
@@ -380,76 +379,71 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 		if mode == "" {
 			mode = "play"
 		}
-		if mode != "play" && mode != "queue" && mode != "shuffle" {
-			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "mode must be play, queue, or shuffle"}, logger)
+		if mode != "play" && mode != "queue" && mode != "shuffle" && mode != "queue-shuffle" {
+			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "mode must be play, queue, shuffle, or queue-shuffle"}, logger)
 			return
 		}
-		queueOnly := mode == "queue"
-		shuffle := !queueOnly && (mode == "shuffle" || req.Shuffle)
-
-		if connectSvc != nil && connectSvc.IsReady(r.Context()) {
+		queueShuffle := mode == "queue-shuffle" || (mode == "queue" && req.Shuffle)
+		if queueShuffle {
+			if strings.TrimSpace(req.SpeakerID) == "" {
+				writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "speaker_id is required"}, logger)
+				return
+			}
 			ref, err := sonos.ParseSpotifyURI(req.URI)
 			if err != nil {
 				writeSonosError(w, logger, err)
 				return
 			}
-			canonicalURI := "spotify:" + ref.Kind + ":" + ref.ID
-
-			if queueOnly {
-				if err := enqueueViaConnect(r.Context(), svc, connectSvc, ref.Kind, ref.ID, canonicalURI); err != nil {
-					if errors.Is(err, spotify.ErrNotConfigured) || errors.Is(err, spotify.ErrNotConnected) || errors.Is(err, spotify.ErrInvalidArgument) {
-						writeSpotifyError(w, logger, err)
-						return
-					}
-					var apiErr *spotify.APIError
-					if errors.As(err, &apiErr) {
-						writeSpotifyError(w, logger, err)
-						return
-					}
-					writeConnectError(w, logger, err)
+			if ref.Kind == "track" {
+				if err := sonosSvc.PlaySpotify(r.Context(), req.SpeakerID, req.URI, req.Title, true, false); err != nil {
+					writeSonosError(w, logger, err)
 					return
 				}
-				writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok", Engine: "connect"}, logger)
+				writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok", Count: 1}, logger)
 				return
 			}
-
-			if strings.TrimSpace(req.SpeakerID) == "" {
-				writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "speaker_id is required"}, logger)
+			if !requireSvc(w) {
 				return
 			}
-
-			playURI := canonicalURI
-			skipToURI := ""
-			if ctxRaw := strings.TrimSpace(req.ContextURI); ctxRaw != "" {
-				if ctxRef, ctxErr := sonos.ParseSpotifyURI(ctxRaw); ctxErr == nil {
-					ctxCanonical := "spotify:" + ctxRef.Kind + ":" + ctxRef.ID
-					if ctxCanonical != canonicalURI {
-						playURI = ctxCanonical
-						skipToURI = canonicalURI
-					}
+			var items []spotify.Item
+			switch ref.Kind {
+			case "playlist":
+				items, err = svc.ListPlaylistTracks(r.Context(), ref.ID)
+			case "album":
+				items, err = svc.ListAlbumTracks(r.Context(), ref.ID)
+			}
+			if err != nil {
+				writeSpotifyError(w, logger, err)
+				return
+			}
+			tracks := make([]sonos.SpotifyTrack, 0, len(items))
+			for _, it := range items {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(it.URI)), "spotify:track:") {
+					tracks = append(tracks, sonos.SpotifyTrack{URI: it.URI, Title: it.Name})
 				}
 			}
-
-			if _, err := tuneSonosToConnectStream(r.Context(), sonosSvc, connectSvc, req.SpeakerID, logger); err != nil {
+			if len(tracks) == 0 {
+				writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "no playable tracks found to shuffle into queue"}, logger)
+				return
+			}
+			rand.Shuffle(len(tracks), func(i, j int) {
+				tracks[i], tracks[j] = tracks[j], tracks[i]
+			})
+			const maxBatch = 50
+			if len(tracks) > maxBatch {
+				tracks = tracks[:maxBatch]
+			}
+			added, err := sonosSvc.PlaySpotifyTracks(r.Context(), req.SpeakerID, tracks, true, false)
+			if err != nil {
 				writeSonosError(w, logger, err)
 				return
 			}
-			if err := connectSvc.Play(r.Context(), playURI, skipToURI, shuffle); err != nil {
-				writeConnectError(w, logger, err)
-				return
-			}
-			if svc != nil {
-				svc.RecordPlayed(spotify.Item{
-					URI:        req.URI,
-					Name:       req.Title,
-					Subtitle:   req.Subtitle,
-					ImageURL:   req.ImageURL,
-					TrackCount: req.TrackCount,
-				})
-			}
-			writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok", Engine: "connect"}, logger)
+			writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok", Count: added}, logger)
 			return
 		}
+
+		queueOnly := mode == "queue"
+		shuffle := !queueOnly && (mode == "shuffle" || req.Shuffle)
 
 		if err := sonosSvc.PlaySpotify(r.Context(), req.SpeakerID, req.URI, req.Title, queueOnly, shuffle); err != nil {
 			writeSonosError(w, logger, err)
@@ -464,7 +458,7 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 				TrackCount: req.TrackCount,
 			})
 		}
-		writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok", Engine: "sonos"}, logger)
+		writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok"}, logger)
 	})
 
 	mux.HandleFunc("POST /api/spotify/play-liked", func(w http.ResponseWriter, r *http.Request) {
@@ -483,61 +477,12 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 		if mode == "" {
 			mode = "play"
 		}
-		if mode != "play" && mode != "queue" && mode != "shuffle" {
-			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "mode must be play, queue, or shuffle"}, logger)
+		if mode != "play" && mode != "queue" && mode != "shuffle" && mode != "queue-shuffle" {
+			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "mode must be play, queue, shuffle, or queue-shuffle"}, logger)
 			return
 		}
-		queueOnly := mode == "queue"
-		shuffle := req.Shuffle || mode == "shuffle"
-
-		if connectSvc != nil && connectSvc.IsReady(r.Context()) {
-			if queueOnly {
-				items, err := svc.ListSavedTracks(r.Context(), false)
-				if err != nil {
-					writeSpotifyError(w, logger, err)
-					return
-				}
-				const maxLikedBatch = 25
-				queued := 0
-				for _, it := range items {
-					if strings.HasPrefix(strings.ToLower(strings.TrimSpace(it.URI)), "spotify:track:") {
-						if err := connectSvc.AddToQueue(r.Context(), it.URI); err != nil {
-							writeConnectError(w, logger, err)
-							return
-						}
-						queued++
-						if queued >= maxLikedBatch {
-							break
-						}
-					}
-				}
-				if queued == 0 {
-					writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "no liked songs found in your spotify library"}, logger)
-					return
-				}
-				writeJSON(w, http.StatusOK, spotifyPlayLikedResponse{Status: "ok", Count: queued, Engine: "connect"}, logger)
-				return
-			}
-
-			if strings.TrimSpace(req.SpeakerID) == "" {
-				writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "speaker_id is required"}, logger)
-				return
-			}
-			if _, err := tuneSonosToConnectStream(r.Context(), sonosSvc, connectSvc, req.SpeakerID, logger); err != nil {
-				writeSonosError(w, logger, err)
-				return
-			}
-			if err := connectSvc.Play(r.Context(), "spotify:collection:tracks", "", shuffle); err != nil {
-				writeConnectError(w, logger, err)
-				return
-			}
-			count := 0
-			if items, err := svc.ListSavedTracks(r.Context(), false); err == nil {
-				count = len(items)
-			}
-			writeJSON(w, http.StatusOK, spotifyPlayLikedResponse{Status: "ok", Count: count, Engine: "connect"}, logger)
-			return
-		}
+		queueOnly := mode == "queue" || mode == "queue-shuffle"
+		shuffleTracks := req.Shuffle || mode == "shuffle" || mode == "queue-shuffle"
 
 		items, err := svc.ListSavedTracks(r.Context(), false)
 		if err != nil {
@@ -554,62 +499,22 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "no liked songs found in your spotify library"}, logger)
 			return
 		}
-		if shuffle {
+		if shuffleTracks {
 			rand.Shuffle(len(tracks), func(i, j int) {
 				tracks[i], tracks[j] = tracks[j], tracks[i]
 			})
 		}
-		const maxLikedBatch = 25
+		const maxLikedBatch = 50
 		if len(tracks) > maxLikedBatch {
 			tracks = tracks[:maxLikedBatch]
 		}
-		if err := sonosSvc.PlaySpotifyTracks(r.Context(), req.SpeakerID, tracks, queueOnly, shuffle); err != nil {
+		added, err := sonosSvc.PlaySpotifyTracks(r.Context(), req.SpeakerID, tracks, queueOnly, !queueOnly && shuffleTracks)
+		if err != nil {
 			writeSonosError(w, logger, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, spotifyPlayLikedResponse{Status: "ok", Count: len(tracks), Engine: "sonos"}, logger)
+		writeJSON(w, http.StatusOK, spotifyPlayLikedResponse{Status: "ok", Count: added}, logger)
 	})
-}
-
-func enqueueViaConnect(ctx context.Context, svc SpotifyService, connectSvc ConnectService, kind, id, canonicalURI string) error {
-	if kind == "track" {
-		return connectSvc.AddToQueue(ctx, canonicalURI)
-	}
-	if svc == nil {
-		return spotify.ErrNotConfigured
-	}
-	var (
-		items []spotify.Item
-		err   error
-	)
-	switch kind {
-	case "playlist":
-		items, err = svc.ListPlaylistTracks(ctx, id)
-	case "album":
-		items, err = svc.ListAlbumTracks(ctx, id)
-	default:
-		return spotify.ErrInvalidArgument
-	}
-	if err != nil {
-		return err
-	}
-	const maxQueueTracks = 25
-	queued := 0
-	for _, it := range items {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(it.URI)), "spotify:track:") {
-			if err := connectSvc.AddToQueue(ctx, it.URI); err != nil {
-				return err
-			}
-			queued++
-			if queued >= maxQueueTracks {
-				break
-			}
-		}
-	}
-	if queued == 0 {
-		return spotify.ErrInvalidArgument
-	}
-	return nil
 }
 
 func writeSpotifyError(w http.ResponseWriter, logger *slog.Logger, err error) {

@@ -8,13 +8,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/waustinlynn/homeautomation/internal/connect"
 	"github.com/waustinlynn/homeautomation/internal/server"
 	"github.com/waustinlynn/homeautomation/internal/sonos"
 	"github.com/waustinlynn/homeautomation/internal/spotify"
@@ -55,7 +53,6 @@ func main() {
 		SeedIPs:    seedIPs,
 		SpotifySID: sonosSpotifySID,
 		SpotifySN:  sonosSpotifySN,
-		StreamPort: port,
 		Logger:     logger,
 	})
 
@@ -77,24 +74,6 @@ func main() {
 		Logger:       logger,
 	})
 
-	connectDataDir := strings.TrimSpace(os.Getenv("SPOTIFY_CONNECT_DATA_DIR"))
-	if connectDataDir == "" {
-		tokenDir := filepath.Dir(tokenFile)
-		if tokenDir != "" && tokenDir != "." {
-			connectDataDir = filepath.Join(tokenDir, "librespot")
-		} else {
-			connectDataDir = ".librespot"
-		}
-	}
-	connectMgr := connect.NewManager(connect.Config{
-		Enabled:    parseOptionalBoolEnv("SPOTIFY_CONNECT_ENABLED", logger),
-		DataDir:    connectDataDir,
-		DeviceName: strings.TrimSpace(os.Getenv("SPOTIFY_CONNECT_DEVICE_NAME")),
-		APIPort:    parseOptionalIntEnv("SPOTIFY_CONNECT_API_PORT", logger),
-		StreamURL:  strings.TrimSpace(os.Getenv("SPOTIFY_STREAM_URL")),
-		Logger:     logger,
-	})
-
 	addr := net.JoinHostPort(host, port)
 	info := server.BuildInfo{
 		Version:   version,
@@ -106,16 +85,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := connectMgr.Start(ctx); err != nil {
-		logger.Warn("failed starting spotify connect manager", "error", err)
-	}
-	defer func() {
-		if err := connectMgr.Close(); err != nil {
-			logger.Warn("failed closing spotify connect manager", "error", err)
-		}
-	}()
-
-	srv := server.NewServer(addr, info, sonosMgr, spotifyClient, connectMgr, logger)
+	srv := server.NewServer(addr, info, sonosMgr, spotifyClient, logger)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -160,17 +130,4 @@ func parseOptionalIntEnv(name string, logger *slog.Logger) int {
 		return 0
 	}
 	return v
-}
-
-func parseOptionalBoolEnv(name string, logger *slog.Logger) *bool {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return nil
-	}
-	v, err := strconv.ParseBool(raw)
-	if err != nil {
-		logger.Warn("ignoring invalid boolean env var", "name", name, "value", raw)
-		return nil
-	}
-	return &v
 }

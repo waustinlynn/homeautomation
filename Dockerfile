@@ -15,13 +15,10 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
     -o /out/homeautomation ./cmd/server
 
-FROM ghcr.io/devgianlu/go-librespot:v0.10.8
-
-RUN apk add --no-cache ca-certificates lame
+FROM gcr.io/distroless/static-debian12
 
 COPY --from=builder /out/homeautomation /homeautomation
 
 EXPOSE 80
 
 ENTRYPOINT ["/homeautomation"]
-CMD []

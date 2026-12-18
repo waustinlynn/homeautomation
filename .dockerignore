@@ -8,5 +8,3 @@ Makefile
 .env
 .spotify-token.json
 .spotify-recent.json
-.local-data
-.librespot
