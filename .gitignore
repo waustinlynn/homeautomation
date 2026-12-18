@@ -1,5 +1,6 @@
 bin/
 .env
 .spotify-token.json
+.spotify-recent.json
 *.local
 .DS_Store

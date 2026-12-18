@@ -20,12 +20,17 @@
   padding: 0;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   background: var(--bg);
   color: var(--text);
   line-height: 1.5;
   padding: 1.25rem;
+  overflow-x: clip;
 }
 
 .container {
@@ -33,6 +38,19 @@ body {
   margin: 0 auto;
   display: grid;
   gap: 1.25rem;
+}
+
+.container > *,
+.card,
+.group-card,
+.station-row,
+.detail-meta {
+  min-width: 0;
+}
+
+code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 header {
@@ -152,6 +170,15 @@ h1 {
 }
 
 button,
+.btn,
+.nav-link,
+.check-item,
+.station-main.clickable {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
 .btn {
   font: inherit;
   font-size: 0.82rem;
@@ -243,6 +270,76 @@ button.btn-toggle-active {
   background: var(--accent-dim);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+button:focus-visible,
+.btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.icon {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
+}
+
+button.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  width: 32px;
+  height: 32px;
+  line-height: 1;
+}
+
+button.btn-icon.btn-sm {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+button.btn-icon.btn-sm .icon {
+  width: 15px;
+  height: 15px;
+}
+
+button.btn-with-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
+button.btn-with-icon .icon {
+  width: 14px;
+  height: 14px;
+}
+
+button.btn-icon-danger:hover:not(:disabled) {
+  border-color: var(--err);
+  background: var(--err-dim);
+  color: #fca5a5;
+}
+
+@keyframes ha-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.is-spinning .icon,
+.icon.icon-spin {
+  animation: ha-spin 0.85s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-spinning .icon,
+  .icon.icon-spin {
+    animation: none;
+  }
 }
 
 .pill {
@@ -354,6 +451,14 @@ button.btn-toggle-active {
   gap: 0.35rem;
 }
 
+.group-transport,
+.group-mode-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
 .group-editor {
   margin-top: 0.85rem;
   padding: 0.75rem 0.85rem;
@@ -430,7 +535,25 @@ button.btn-toggle-active {
 
 .volume-wrap input[type="range"] {
   flex: 1;
+  min-width: 0;
+  height: 24px;
   accent-color: var(--accent);
+  cursor: pointer;
+  background: transparent;
+}
+
+.volume-wrap input[type="range"]::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.volume-wrap input[type="range"]::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
   cursor: pointer;
 }
 
@@ -731,15 +854,19 @@ input[type="url"] {
   margin: 0;
 }
 
+.spotify-search-types {
+  margin-bottom: 0.75rem;
+}
+
 .detail-nav {
   margin-bottom: 0.85rem;
 }
 
 .detail-header {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
   align-items: center;
-  gap: 1rem;
+  gap: 0.55rem 1rem;
   padding: 0.9rem 1rem;
   margin-bottom: 0.9rem;
   border-radius: 9px;
@@ -748,6 +875,7 @@ input[type="url"] {
 }
 
 .detail-art {
+  grid-row: 1 / span 2;
   width: 72px;
   height: 72px;
   border-radius: 8px;
@@ -770,9 +898,8 @@ input[type="url"] {
 
 .detail-meta {
   min-width: 0;
-  flex: 1 1 240px;
   display: grid;
-  gap: 0.35rem;
+  gap: 0.25rem;
 }
 
 .detail-title {
@@ -845,16 +972,405 @@ dd {
   word-break: break-word;
 }
 
-@media (max-width: 580px) {
+@media (max-width: 640px) {
   body {
-    padding: 0.85rem;
+    padding: 0.75rem 0.65rem calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .container {
+    gap: 0.9rem;
+  }
+
+  header {
+    gap: 0.55rem;
+    padding-bottom: 0.8rem;
+  }
+
+  .header-left {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  h1 {
+    font-size: 1.2rem;
+  }
+
+  .nav-link {
+    padding: 0.42rem 0.75rem;
+    font-size: 0.86rem;
+  }
+
+  .badge {
+    font-size: 0.78rem;
+    padding: 0.22rem 0.6rem;
+  }
+
+  .card {
+    padding: 0.9rem 0.85rem;
+  }
+
+  .card-header {
+    gap: 0.6rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .card-title-row {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .card-header .btn-group {
+    width: 100%;
+  }
+
+  .card-header .btn-group > button {
+    flex: 1 1 0;
+  }
+
+  .card-header .btn-group > button.btn-icon {
+    flex: 0 0 auto;
+  }
+
+  .target-bar {
+    width: 100%;
+  }
+
+  .target-bar label {
+    flex-shrink: 0;
+  }
+
+  .target-bar select {
+    flex: 1;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  select,
+  input[type="search"],
+  input[type="text"],
+  input[type="url"] {
+    font-size: 16px;
+    min-height: 40px;
+  }
+
+  button,
+  .btn {
+    min-height: 38px;
+    padding: 0.45rem 0.72rem;
+  }
+
+  button.btn-sm,
+  a.btn.btn-sm {
+    min-height: 36px;
+    padding: 0.4rem 0.58rem;
+    font-size: 0.8rem;
+  }
+
+  button.btn-icon {
+    width: 38px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0;
+  }
+
+  button.btn-icon.btn-sm {
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+  }
+
+  button.btn-pill {
+    min-height: 36px;
+    padding: 0.35rem 0.78rem;
+    font-size: 0.82rem;
+  }
+
+  .group-card {
+    padding: 0.8rem;
+  }
+
+  .group-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.65rem;
+  }
+
+  .group-select-area {
+    flex: none;
+  }
+
+  .now-playing {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .group-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+  }
+
+  .group-transport {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.35rem;
+  }
+
+  .group-transport button {
+    padding: 0.4rem 0.2rem;
+    font-size: 0.78rem;
+    min-width: 0;
+  }
+
+  .group-transport button.btn-icon {
+    width: 100%;
+    height: 38px;
+  }
+
+  .group-mode-actions {
+    display: flex;
+    gap: 0.35rem;
+  }
+
+  .group-mode-actions button {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .group-mode-actions button.btn-icon {
+    width: auto;
+    height: 36px;
+  }
+
+  .group-checklist {
+    grid-template-columns: 1fr;
+  }
+
+  .check-item {
+    min-height: 42px;
+    padding: 0.45rem 0.65rem;
+  }
+
+  .group-editor-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .group-editor-footer .btn-group {
+    width: 100%;
+  }
+
+  .group-editor-footer .btn-group > button {
+    flex: 1 1 0;
   }
 
   .member-row {
     grid-template-columns: 1fr;
+    gap: 0.35rem;
   }
 
-  input[type="search"] {
+  .member-name-wrap {
+    justify-content: space-between;
+  }
+
+  .volume-wrap input[type="range"] {
+    height: 30px;
+  }
+
+  .volume-wrap input[type="range"]::-webkit-slider-thumb {
+    width: 22px;
+    height: 22px;
+  }
+
+  .volume-wrap input[type="range"]::-moz-range-thumb {
+    width: 22px;
+    height: 22px;
+  }
+
+  .stations-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.55rem;
+  }
+
+  .stations-controls {
     width: 100%;
+  }
+
+  .spotify-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .spotify-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .spotify-tabs > button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .stations-controls input[type="search"],
+  .spotify-search-form input[type="search"] {
+    flex: 1 1 160px;
+    min-width: 0;
+    width: auto;
+  }
+
+  .spotify-toolbar-actions > button[data-spotify-liked-btn] {
+    flex: 1 1 calc(50% - 0.25rem);
+  }
+
+  .spotify-toolbar-actions > button.btn-icon {
+    flex: 0 0 auto;
+  }
+
+  .spotify-add-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .spotify-add-bar input[type="text"],
+  .spotify-add-bar button {
+    width: 100%;
+    flex: none;
+  }
+
+  .spotify-section-head {
+    gap: 0.5rem;
+  }
+
+  .spotify-range-controls {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .station-row {
+    padding: 0.65rem 0.7rem;
+    gap: 0.6rem;
+  }
+
+  .station-row.spotify-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.6rem;
+  }
+
+  .station-row.spotify-row .station-art {
+    width: 46px;
+    height: 46px;
+  }
+
+  .station-row.spotify-row .station-title {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.3;
+  }
+
+  .spotify-row .spotify-item-actions {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+  }
+
+  .spotify-row .spotify-item-actions .track-duration {
+    flex: 0 0 auto;
+    margin-right: 0.1rem;
+  }
+
+  .spotify-row .spotify-item-actions button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 0.38rem 0.35rem;
+    font-size: 0.78rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .spotify-row .spotify-item-actions button.btn-icon {
+    flex: 1 1 0;
+    width: auto;
+    height: 36px;
+    padding: 0;
+  }
+
+  .detail-header {
+    grid-template-columns: 60px minmax(0, 1fr);
+    gap: 0.65rem 0.75rem;
+    padding: 0.8rem;
+  }
+
+  .detail-art {
+    grid-row: 1;
+    width: 60px;
+    height: 60px;
+  }
+
+  .detail-title {
+    font-size: 1rem;
+  }
+
+  .detail-header .spotify-item-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    width: 100%;
+  }
+
+  .detail-header .spotify-item-actions > button {
+    flex: 1 1 calc(50% - 0.4rem);
+  }
+
+  .detail-header .spotify-item-actions > button.btn-icon {
+    flex: 1 1 0;
+    width: auto;
+    height: 38px;
+  }
+
+  .spotify-manual-auth {
+    padding: 0.75rem;
+  }
+
+  .spotify-manual-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .spotify-manual-row input[type="text"],
+  .spotify-manual-row input[type="url"],
+  .spotify-manual-row button {
+    width: 100%;
+    flex: none;
+  }
+
+  .account-actions {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+  }
+
+  .account-actions button {
+    width: 100%;
+  }
+
+  dl {
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 0.75rem 1rem;
   }
 }

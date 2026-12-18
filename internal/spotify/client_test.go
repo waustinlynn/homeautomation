@@ -597,12 +597,15 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 
 func TestClientHistoryAndDrillDown(t *testing.T) {
 	var recentCalls atomic.Int32
+	var playlistsCalls atomic.Int32
+	var playlistMetaCalls atomic.Int32
+	var albumMetaCalls atomic.Int32
 	var topCalls atomic.Int32
 	var playlistItemsCalls atomic.Int32
 	var playlistTracksCalls atomic.Int32
 	var lastTopRange string
 
-	allScopes := "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify user-read-recently-played user-top-read"
+	allScopes := "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify user-read-recently-played user-read-currently-playing user-top-read"
 
 	accURL, apiURL := newMockSpotifyServers(t, func(kind string, w http.ResponseWriter, r *http.Request) {
 		if kind == "accounts" {
@@ -613,14 +616,36 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/me":
 			_, _ = io.WriteString(w, `{"id":"u1","display_name":"Austin"}`)
+		case "/v1/me/playlists":
+			playlistsCalls.Add(1)
+			_, _ = io.WriteString(w, `{"items":[{"id":"PLME","uri":"spotify:playlist:PLME","name":"My Library Mix","owner":{"display_name":"Austin"},"tracks":{"total":18},"images":[{"url":"https://img/plme.jpg"}]}],"next":""}`)
+		case "/v1/playlists/PLNOW":
+			playlistMetaCalls.Add(1)
+			_, _ = io.WriteString(w, `{"id":"PLNOW","uri":"spotify:playlist:PLNOW","name":"Playing Right Now","owner":{"display_name":"Austin"},"items":{"total":42},"images":[{"url":"https://img/plnow.jpg"}]}`)
+		case "/v1/playlists/PLUNLISTED":
+			playlistMetaCalls.Add(1)
+			_, _ = io.WriteString(w, `{"id":"PLUNLISTED","uri":"spotify:playlist:PLUNLISTED","name":"Unlisted Chill","owner":{"display_name":"Curator"},"items":{"total":24},"images":[{"url":"https://img/unlisted.jpg"}]}`)
+		case "/v1/playlists/PL404":
+			playlistMetaCalls.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"status":404,"message":"not found"}}`)
+		case "/v1/albums/ALBINLINE":
+			albumMetaCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/v1/me/player/currently-playing":
+			_, _ = io.WriteString(w, `{"timestamp":1797280000000,"is_playing":true,"context":{"type":"playlist","uri":"spotify:playlist:PLNOW"},"item":{"id":"now1","uri":"spotify:track:NOW1","name":"Live Track","duration_ms":200000}}`)
 		case "/v1/me/player/recently-played":
 			recentCalls.Add(1)
 			_, _ = io.WriteString(w, `{"items":[
 				null,
-				{"track":null,"played_at":"2026-12-14T20:00:00Z"},
-				{"track":{"id":"r1","uri":"spotify:track:R1","name":"Recent One","duration_ms":210000,"artists":[{"name":"Artist R1"}],"album":{"name":"Alb R1","images":[{"url":"https://img/r1.jpg"}]}},"played_at":"2026-12-14T19:50:00Z"},
-				{"track":{"id":"r1","uri":"spotify:track:R1","name":"Recent One","duration_ms":210000,"artists":[{"name":"Artist R1"}]},"played_at":"2026-12-14T19:00:00Z"},
-				{"track":{"id":"r2","uri":"spotify:track:R2","name":"Recent Two","duration_ms":180000,"artists":[{"name":"Artist R2"}]},"played_at":"2026-12-14T18:30:00Z"}
+				{"track":null,"played_at":"2026-12-14T20:05:00Z"},
+				{"track":{"id":"r1","uri":"spotify:track:R1","name":"Song 1","duration_ms":210000,"artists":[{"name":"Artist R1"}],"album":{"id":"ALBR1","uri":"spotify:album:ALBR1","name":"Alb R1","total_tracks":10,"images":[{"url":"https://img/r1.jpg"}]}},"played_at":"2026-12-14T20:00:00Z","context":{"type":"playlist","uri":"spotify:user:austin:playlist:PLME"}},
+				{"track":{"id":"r1b","uri":"spotify:track:R1B","name":"Song 1b","duration_ms":190000,"artists":[{"name":"Artist R1"}],"album":{"id":"ALBR1","uri":"spotify:album:ALBR1","name":"Alb R1"}},"played_at":"2026-12-14T19:55:00Z","context":{"type":"playlist","uri":"spotify:playlist:PLME"}},
+				{"track":{"id":"r2","uri":"spotify:track:R2","name":"Song 2","duration_ms":180000,"artists":[{"name":"Artist R2"}],"album":{"id":"ALBINLINE","uri":"spotify:album:ALBINLINE","name":"Inline Album","total_tracks":9,"images":[{"url":"https://img/inline.jpg"}]}},"played_at":"2026-12-14T19:40:00Z","context":{"type":"album","uri":"spotify:album:ALBINLINE"}},
+				{"track":{"id":"r3","uri":"spotify:track:R3","name":"Song 3","duration_ms":200000,"artists":[{"name":"Artist R3"}],"album":{"id":"ALBR3","uri":"spotify:album:ALBR3","name":"Fallback For Unlisted"}},"played_at":"2026-12-14T19:30:00Z","context":{"type":"playlist","uri":"spotify:playlist:PLUNLISTED"}},
+				{"track":{"id":"r3b","uri":"spotify:track:R3B","name":"Artist Radio Song","duration_ms":185000,"artists":[{"name":"Artist Radio"}],"album":{"id":"ALBART","uri":"spotify:album:ALBART","name":"Fake Artist Album","total_tracks":11}},"played_at":"2026-12-14T19:25:00Z","context":{"type":"artist","uri":"spotify:artist:ART1"}},
+				{"track":{"id":"r4","uri":"spotify:track:R4","name":"Song 4","duration_ms":175000,"artists":[{"name":"Track Artist Fallback"}],"album":{"id":"ALBNULL","uri":"spotify:album:ALBNULL","name":"Null Context Album","total_tracks":12,"images":[{"url":"https://img/nullctx.jpg"}]}},"played_at":"2026-12-14T19:20:00Z","context":null},
+				{"track":{"id":"r5","uri":"spotify:track:R5","name":"Song 5","duration_ms":165000,"artists":[{"name":"Artist R5"}],"album":{"id":"ALB404FALLBACK","uri":"spotify:album:ALB404FALLBACK","name":"Recovered Album","total_tracks":7}},"played_at":"2026-12-14T19:10:00Z","context":{"type":"playlist","uri":"spotify:playlist:PL404"}}
 			]}`)
 		case "/v1/me/top/tracks":
 			topCalls.Add(1)
@@ -688,7 +713,7 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 	}
 	u, _ := url.Parse(authURL)
 	gotScopes := strings.Fields(u.Query().Get("scope"))
-	for _, wantScope := range []string{"user-read-recently-played", "user-top-read"} {
+	for _, wantScope := range []string{"user-read-recently-played", "user-read-currently-playing", "user-top-read"} {
 		if !slices.Contains(gotScopes, wantScope) {
 			t.Fatalf("expected scope %q in auth URL scopes %v", wantScope, gotScopes)
 		}
@@ -702,19 +727,65 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 		t.Fatalf("expected HistoryEnabled=true and LibraryEnabled=true, got %+v", st)
 	}
 
-	// ListRecentlyPlayed filters nils, deduplicates URIs keeping first PlayedAt, and caches.
+	// ListRecentlyPlayed returns currently-playing + recently-played playlists & albums only (excludes null/artist contexts and 404 playlist fallbacks).
 	recent, err := c.ListRecentlyPlayed(ctx, false)
 	if err != nil {
 		t.Fatalf("ListRecentlyPlayed failed: %v", err)
 	}
-	if len(recent) != 2 || recent[0].URI != "spotify:track:R1" || recent[0].PlayedAt != "2026-12-14T19:50:00Z" || recent[0].DurationMS != 210000 {
-		t.Fatalf("unexpected recent items: %+v", recent)
+	if len(recent) != 4 {
+		t.Fatalf("expected 4 recently played containers, got %d: %+v", len(recent), recent)
+	}
+	if recent[0].URI != "spotify:playlist:PLNOW" || recent[0].Name != "Playing Right Now" || recent[0].TrackCount != 42 {
+		t.Fatalf("unexpected recent[0] (currently playing playlist): %+v", recent[0])
+	}
+	if recent[1].URI != "spotify:playlist:PLME" || recent[1].Name != "My Library Mix" || recent[1].PlayedAt != "2026-12-14T20:00:00Z" || recent[1].TrackCount != 18 {
+		t.Fatalf("unexpected recent[1] (library playlist): %+v", recent[1])
+	}
+	if recent[2].URI != "spotify:album:ALBINLINE" || recent[2].Name != "Inline Album" || albumMetaCalls.Load() != 0 {
+		t.Fatalf("unexpected recent[2] (inline album, calls=%d): %+v", albumMetaCalls.Load(), recent[2])
+	}
+	if recent[3].URI != "spotify:playlist:PLUNLISTED" || recent[3].Name != "Unlisted Chill" || recent[3].TrackCount != 24 {
+		t.Fatalf("unexpected recent[3] (unlisted playlist): %+v", recent[3])
+	}
+	if playlistsCalls.Load() != 1 || playlistMetaCalls.Load() != 3 {
+		t.Fatalf("expected 1 /me/playlists call and 3 playlist meta calls, got playlists=%d meta=%d", playlistsCalls.Load(), playlistMetaCalls.Load())
 	}
 	if _, err := c.ListRecentlyPlayed(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if recentCalls.Load() != 1 {
 		t.Fatalf("expected ListRecentlyPlayed cache hit, got %d calls", recentCalls.Load())
+	}
+
+	// Force refresh reuses cached playlist metadata (PLNOW, PLUNLISTED) without re-fetching, only retrying PL404.
+	if _, err := c.ListRecentlyPlayed(ctx, true); err != nil {
+		t.Fatalf("ListRecentlyPlayed forceRefresh failed: %v", err)
+	}
+	if recentCalls.Load() != 2 || playlistMetaCalls.Load() != 4 {
+		t.Fatalf("expected PLNOW and PLUNLISTED cached on refresh (only PL404 retried), got recentCalls=%d playlistMetaCalls=%d", recentCalls.Load(), playlistMetaCalls.Load())
+	}
+
+	// RecordPlayed tracks local playlist/album plays, ignores tracks, enriches from cache, updates warm recentCache in-place, and sorts first.
+	c.RecordPlayed(Item{URI: "spotify:track:IGNORED", Name: "Ignored Track"})
+	c.RecordPlayed(Item{
+		URI:      "https://open.spotify.com/album/LOCALB1?si=xyz",
+		Name:     "Locally Played Album",
+		Subtitle: "Local Artist · 11 tracks",
+		ImageURL: "https://img/local.jpg",
+	})
+	c.RecordPlayed(Item{URI: "spotify:playlist:PLME", Name: ""}) // Enriched from playlistCache
+	withLocal, err := c.ListRecentlyPlayed(ctx, false)
+	if err != nil {
+		t.Fatalf("ListRecentlyPlayed after RecordPlayed failed: %v", err)
+	}
+	if recentCalls.Load() != 2 {
+		t.Fatalf("expected RecordPlayed to update warm recentCache without extra API call, got %d calls", recentCalls.Load())
+	}
+	if len(withLocal) != 5 {
+		t.Fatalf("expected 5 items after RecordPlayed, got %d: %+v", len(withLocal), withLocal)
+	}
+	if withLocal[0].URI != "spotify:playlist:PLME" || withLocal[1].URI != "spotify:album:LOCALB1" {
+		t.Fatalf("expected PLME then LOCALB1 at top of recently played, got %+v", withLocal[:2])
 	}
 
 	// ListTopTracks defaults to short_term, supports medium_term/long_term, rejects invalid range.
@@ -765,5 +836,109 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 	}
 	if _, err := c.ListAlbumTracks(ctx, "../bad"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for invalid album id, got %v", err)
+	}
+
+	// Disconnect clears localRecent and recentMetaCache.
+	c.Disconnect()
+	c.mu.RLock()
+	localLen := len(c.localRecent)
+	metaLen := len(c.recentMetaCache)
+	c.mu.RUnlock()
+	if localLen != 0 || metaLen != 0 {
+		t.Fatalf("expected Disconnect to clear localRecent and recentMetaCache, got local=%d meta=%d", localLen, metaLen)
+	}
+}
+
+func TestClientLocalRecentPersistenceAndCurrentlyPlayingErrors(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, ".spotify-token.json")
+	recentFile := filepath.Join(dir, ".spotify-recent.json")
+
+	var curStatus atomic.Int32
+	curStatus.Store(http.StatusNoContent)
+
+	accURL, apiURL := newMockSpotifyServers(t, func(kind string, w http.ResponseWriter, r *http.Request) {
+		if kind == "accounts" {
+			_, _ = io.WriteString(w, `{"access_token":"tok","refresh_token":"ref","expires_in":3600}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/me/player/currently-playing":
+			st := int(curStatus.Load())
+			w.WriteHeader(st)
+			if st == http.StatusUnauthorized {
+				_, _ = io.WriteString(w, `{"error":{"status":401,"message":"Permissions missing"}}`)
+			}
+		case "/v1/me/player/recently-played":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	c1 := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		RefreshToken:    "ref",
+		TokenFile:       tokenFile,
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if c1.cfg.RecentFile != recentFile {
+		t.Fatalf("expected derived recent file %q, got %q", recentFile, c1.cfg.RecentFile)
+	}
+
+	c1.RecordPlayed(Item{
+		URI:        "spotify:playlist:SONOS1",
+		Name:       "Sonos Morning Mix",
+		Subtitle:   "Austin · 25 tracks",
+		ImageURL:   "https://img/sonos1.jpg",
+		TrackCount: 25,
+	})
+
+	if _, err := os.Stat(recentFile); err != nil {
+		t.Fatalf("expected recent file %q to exist after RecordPlayed: %v", recentFile, err)
+	}
+
+	// Non-dot TokenFile derives non-dot sibling spotify-recent.json.
+	if got := deriveRecentFile(filepath.Join(dir, "spotify-token.json")); got != filepath.Join(dir, "spotify-recent.json") {
+		t.Fatalf("unexpected derived non-dot recent file: %q", got)
+	}
+
+	// Fresh client loads persisted localRecent and tolerates 204 and 401 from currently-playing.
+	c2 := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		RefreshToken:    "ref",
+		TokenFile:       tokenFile,
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	ctx := context.Background()
+	items, err := c2.ListRecentlyPlayed(ctx, false)
+	if err != nil {
+		t.Fatalf("ListRecentlyPlayed with 204 currently-playing failed: %v", err)
+	}
+	if len(items) != 1 || items[0].URI != "spotify:playlist:SONOS1" || items[0].Name != "Sonos Morning Mix" {
+		t.Fatalf("expected persisted SONOS1 item after restart, got %+v", items)
+	}
+
+	curStatus.Store(http.StatusUnauthorized)
+	items, err = c2.ListRecentlyPlayed(ctx, true)
+	if err != nil {
+		t.Fatalf("ListRecentlyPlayed with 401 currently-playing should be best-effort, got: %v", err)
+	}
+	if len(items) != 1 || items[0].URI != "spotify:playlist:SONOS1" {
+		t.Fatalf("expected SONOS1 preserved when currently-playing returns 401, got %+v", items)
+	}
+
+	// Disconnect removes persisted recent file.
+	c2.Disconnect()
+	if _, err := os.Stat(recentFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Disconnect to delete recent file, got stat err=%v", err)
 	}
 }

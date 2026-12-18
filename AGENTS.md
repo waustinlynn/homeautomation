@@ -59,11 +59,11 @@ node --check internal/server/web/app.js
 # Verify static ARM64 binary build (remove bin/ afterward if verifying before commit)
 make build-arm64
 
-# Run locally loading .env
-set -a && source .env && set +a && make run
+# Run locally (auto-loads .env if present, defaults to PORT=8081)
+make run
 ```
 
-**Local `.env` Gotcha:** Neither `Makefile` nor `cmd/server/main.go` auto-loads `.env`. Keep `.env` in plain `KEY=VALUE` format (no `export` prefix and no unnecessary quotes) so Docker Compose `env_file` parses it cleanly, and `source` it with `set -a` when running locally.
+**Local `.env` Gotcha:** `make run` auto-loads `.env` (if present) and defaults to `PORT=8081`, while `cmd/server/main.go` itself does not auto-load `.env`. Keep `.env` in plain `KEY=VALUE` format (no `export` prefix and no unnecessary quotes) so both Docker Compose `env_file` and `make run` parse it cleanly.
 
 ## 5. Environment Variables
 

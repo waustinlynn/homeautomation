@@ -82,6 +82,174 @@
   var toastTimer = null;
   var spotifyToastTimer = null;
 
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var ICONS = {
+    play: [
+      ["polygon", { points: "7,4 20,12 7,20", fill: "currentColor", stroke: "currentColor", "stroke-width": "1.5", "stroke-linejoin": "round" }]
+    ],
+    pause: [
+      ["rect", { x: "6", y: "4", width: "4", height: "16", rx: "1", fill: "currentColor", stroke: "none" }],
+      ["rect", { x: "14", y: "4", width: "4", height: "16", rx: "1", fill: "currentColor", stroke: "none" }]
+    ],
+    stop: [
+      ["rect", { x: "6", y: "6", width: "12", height: "12", rx: "1.5", fill: "currentColor", stroke: "none" }]
+    ],
+    previous: [
+      ["rect", { x: "5", y: "5", width: "2.5", height: "14", rx: "0.8", fill: "currentColor", stroke: "none" }],
+      ["polygon", { points: "19,5 9.5,12 19,19", fill: "currentColor", stroke: "currentColor", "stroke-width": "1.5", "stroke-linejoin": "round" }]
+    ],
+    next: [
+      ["polygon", { points: "5,5 14.5,12 5,19", fill: "currentColor", stroke: "currentColor", "stroke-width": "1.5", "stroke-linejoin": "round" }],
+      ["rect", { x: "16.5", y: "5", width: "2.5", height: "14", rx: "0.8", fill: "currentColor", stroke: "none" }]
+    ],
+    shuffle: [
+      ["path", { d: "M16 3h5v5" }],
+      ["path", { d: "M4 20L21 3" }],
+      ["path", { d: "M21 16v5h-5" }],
+      ["path", { d: "M15 15l6 6" }],
+      ["path", { d: "M4 4l5 5" }]
+    ],
+    repeat: [
+      ["path", { d: "M17 2l4 4-4 4" }],
+      ["path", { d: "M3 11v-1a4 4 0 0 1 4-4h14" }],
+      ["path", { d: "M7 22l-4-4 4-4" }],
+      ["path", { d: "M21 13v1a4 4 0 0 1-4 4H3" }]
+    ],
+    "repeat-one": [
+      ["path", { d: "M17 2l4 4-4 4" }],
+      ["path", { d: "M3 11v-1a4 4 0 0 1 4-4h14" }],
+      ["path", { d: "M7 22l-4-4 4-4" }],
+      ["path", { d: "M21 13v1a4 4 0 0 1-4 4H3" }],
+      ["path", { d: "M10.8 10.5l1.2-1v5" }]
+    ],
+    queue: [
+      ["path", { d: "M3 6h14" }],
+      ["path", { d: "M3 12h10" }],
+      ["path", { d: "M3 18h10" }],
+      ["path", { d: "M15 15h6" }],
+      ["path", { d: "M18 12v6" }]
+    ],
+    "library-add": [
+      ["circle", { cx: "12", cy: "12", r: "9" }],
+      ["path", { d: "M12 8v8" }],
+      ["path", { d: "M8 12h8" }]
+    ],
+    "library-saved": [
+      ["circle", { cx: "12", cy: "12", r: "9" }],
+      ["path", { d: "M8.5 12.5l2.5 2.5 4.5-5" }]
+    ],
+    trash: [
+      ["path", { d: "M3 6h18" }],
+      ["path", { d: "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" }],
+      ["path", { d: "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" }],
+      ["path", { d: "M10 11v6" }],
+      ["path", { d: "M14 11v6" }]
+    ],
+    refresh: [
+      ["path", { d: "M21 12a9 9 0 1 1-3-6.7L21 8" }],
+      ["path", { d: "M21 3v5h-5" }]
+    ],
+    group: [
+      ["path", { d: "M14 5V4a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h2" }],
+      ["rect", { x: "10", y: "7", width: "10", height: "14", rx: "1.5" }],
+      ["circle", { cx: "15", cy: "10.7", r: "0.9", fill: "currentColor", stroke: "none" }],
+      ["circle", { cx: "15", cy: "16", r: "2.2" }]
+    ],
+    ungroup: [
+      ["path", { d: "M18.84 12.25l1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71" }],
+      ["path", { d: "M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71" }],
+      ["path", { d: "M8 2v3" }],
+      ["path", { d: "M2 8h3" }],
+      ["path", { d: "M16 19v3" }],
+      ["path", { d: "M19 16h3" }]
+    ],
+    search: [
+      ["circle", { cx: "11", cy: "11", r: "7" }],
+      ["path", { d: "M20 20l-3.5-3.5" }]
+    ],
+    "arrow-left": [
+      ["path", { d: "M19 12H5" }],
+      ["path", { d: "M12 19l-7-7 7-7" }]
+    ],
+    spinner: [
+      ["path", { d: "M21 12a9 9 0 1 1-6.22-8.56" }]
+    ]
+  };
+
+  function createIcon(name, extraClass) {
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "icon" + (extraClass ? " " + extraClass : ""));
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    var spec = ICONS[name] || [];
+    for (var i = 0; i < spec.length; i++) {
+      var entry = spec[i];
+      var el = document.createElementNS(SVG_NS, entry[0]);
+      var attrs = entry[1];
+      var keys = Object.keys(attrs);
+      for (var j = 0; j < keys.length; j++) {
+        el.setAttribute(keys[j], attrs[keys[j]]);
+      }
+      svg.appendChild(el);
+    }
+    return svg;
+  }
+
+  function setButtonIcon(btn, iconName, extraClass) {
+    btn.textContent = "";
+    btn.dataset.icon = iconName;
+    btn.appendChild(createIcon(iconName, extraClass));
+  }
+
+  function createIconButton(opts) {
+    var btn = document.createElement("button");
+    btn.type = opts.type || "button";
+    btn.className = "btn-icon" + (opts.className ? " " + opts.className : "");
+    btn.setAttribute("aria-label", opts.label);
+    btn.title = opts.title || opts.label;
+    if (opts.pressed !== undefined) {
+      btn.setAttribute("aria-pressed", opts.pressed ? "true" : "false");
+    }
+    if (opts.expanded !== undefined) {
+      btn.setAttribute("aria-expanded", opts.expanded ? "true" : "false");
+    }
+    if (opts.disabled) {
+      btn.disabled = true;
+    }
+    setButtonIcon(btn, opts.icon, opts.iconClass);
+    return btn;
+  }
+
+  function setButtonBusy(btn, busy) {
+    if (!btn) return;
+    if (!btn.dataset.icon && !btn.dataset.origIcon) {
+      btn.disabled = !!busy;
+      return;
+    }
+    if (busy) {
+      if (!btn.dataset.origIcon) {
+        btn.dataset.origIcon = btn.dataset.icon;
+      }
+      btn.disabled = true;
+      btn.classList.add("is-busy");
+      btn.textContent = "";
+      btn.appendChild(createIcon("spinner", "icon-spin"));
+    } else {
+      btn.classList.remove("is-busy");
+      var origIcon = btn.dataset.origIcon || btn.dataset.icon;
+      delete btn.dataset.origIcon;
+      if (origIcon) {
+        setButtonIcon(btn, origIcon);
+      }
+      btn.disabled = false;
+    }
+  }
+
   var els = {
     statusDot: document.getElementById("status-dot"),
     statusText: document.getElementById("status-text"),
@@ -235,6 +403,7 @@
   function loadState(forceDiscover) {
     state.loadingState = true;
     els.btnRefreshState.disabled = true;
+    els.btnRefreshState.classList.add("is-spinning");
     els.btnRescanLan.disabled = true;
     var url = forceDiscover ? "/api/sonos/state?refresh=1" : "/api/sonos/state";
     return apiJSON(url, "GET")
@@ -250,6 +419,7 @@
       .finally(function () {
         state.loadingState = false;
         els.btnRefreshState.disabled = false;
+        els.btnRefreshState.classList.remove("is-spinning");
         els.btnRescanLan.disabled = false;
       });
   }
@@ -257,6 +427,7 @@
   function loadStations(forceRefresh) {
     state.loadingStations = true;
     els.btnRefreshStations.disabled = true;
+    els.btnRefreshStations.classList.add("is-spinning");
     var url = forceRefresh ? "/api/sonos/stations?refresh=1" : "/api/sonos/stations";
     return apiJSON(url, "GET")
       .then(function (data) {
@@ -273,6 +444,7 @@
       .finally(function () {
         state.loadingStations = false;
         els.btnRefreshStations.disabled = false;
+        els.btnRefreshStations.classList.remove("is-spinning");
       });
   }
 
@@ -313,7 +485,11 @@
   function repeatButtonLabel(repeat) {
     if (repeat === "all") return "Repeat All";
     if (repeat === "one") return "Repeat 1";
-    return "Repeat";
+    return "Repeat Off";
+  }
+
+  function repeatButtonTooltip(repeat) {
+    return repeatButtonLabel(repeat) + " (click to cycle Off / All / 1)";
   }
 
   function triggerSetPlayMode(speakerId, playMode) {
@@ -385,9 +561,7 @@
       showToast("Select a speaker or group first.", "err");
       return;
     }
-    var origText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Starting\u2026";
+    setButtonBusy(btn, true);
     apiJSON("/api/sonos/play-station", "POST", {
       speaker_id: targetId,
       station_id: station.id
@@ -400,8 +574,8 @@
     }).catch(function (err) {
       showToast("Could not play \"" + station.title + "\": " + err.message, "err");
     }).finally(function () {
-      btn.disabled = false;
-      btn.textContent = origText;
+      setButtonBusy(btn, false);
+      btn.disabled = !state.selectedSpeakerId;
     });
   }
 
@@ -547,67 +721,86 @@
       var actions = document.createElement("div");
       actions.className = "group-actions";
 
+      var transport = document.createElement("div");
+      transport.className = "group-transport";
+
+      var pbUpper = (group.playback_state || "").toUpperCase();
       [
-        ["previous", "Prev", "Previous track"],
-        ["play", "Play", "Play"],
-        ["pause", "Pause", "Pause"],
-        ["next", "Next", "Next track"],
-        ["stop", "Stop", "Stop"]
-      ].forEach(function (triple) {
-        var btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "btn-sm";
-        btn.textContent = triple[1];
-        btn.title = triple[2];
-        btn.setAttribute("aria-label", triple[2]);
+        ["previous", "Previous track"],
+        ["play", "Play"],
+        ["pause", "Pause"],
+        ["next", "Next track"],
+        ["stop", "Stop"]
+      ].forEach(function (pair) {
+        var action = pair[0];
+        var label = pair[1];
+        var isCurrent = (action === "play" && pbUpper === "PLAYING") ||
+          (action === "pause" && pbUpper === "PAUSED_PLAYBACK");
+        var btn = createIconButton({
+          icon: action,
+          className: "btn-sm" + (isCurrent ? " btn-toggle-active" : ""),
+          label: label,
+          title: label
+        });
         btn.addEventListener("click", function (e) {
           e.stopPropagation();
-          triggerPlayback(group.coordinator_id, triple[0]);
+          triggerPlayback(group.coordinator_id, action);
         });
-        actions.appendChild(btn);
+        transport.appendChild(btn);
       });
+      actions.appendChild(transport);
+
+      var modeActions = document.createElement("div");
+      modeActions.className = "group-mode-actions";
 
       var pmState = parsePlayMode(group.play_mode);
-      var shuffleBtn = document.createElement("button");
-      shuffleBtn.type = "button";
-      shuffleBtn.className = "btn-sm" + (pmState.shuffle ? " btn-toggle-active" : "");
-      shuffleBtn.textContent = "Shuffle";
-      shuffleBtn.setAttribute("aria-pressed", pmState.shuffle ? "true" : "false");
-      shuffleBtn.title = pmState.shuffle ? "Turn shuffle off" : "Turn shuffle on";
+      var shuffleBtn = createIconButton({
+        icon: "shuffle",
+        className: "btn-sm" + (pmState.shuffle ? " btn-toggle-active" : ""),
+        label: pmState.shuffle ? "Shuffle on" : "Shuffle off",
+        title: pmState.shuffle ? "Turn shuffle off" : "Turn shuffle on",
+        pressed: pmState.shuffle
+      });
       shuffleBtn.addEventListener("click", function (e) {
         e.stopPropagation();
         var nextMode = buildPlayMode(!pmState.shuffle, pmState.repeat);
         triggerSetPlayMode(group.coordinator_id, nextMode);
       });
-      actions.appendChild(shuffleBtn);
+      modeActions.appendChild(shuffleBtn);
 
       var repeatActive = pmState.repeat !== "off";
-      var repeatBtn = document.createElement("button");
-      repeatBtn.type = "button";
-      repeatBtn.className = "btn-sm" + (repeatActive ? " btn-toggle-active" : "");
-      repeatBtn.textContent = repeatButtonLabel(pmState.repeat);
-      repeatBtn.setAttribute("aria-pressed", repeatActive ? "true" : "false");
-      repeatBtn.title = "Cycle repeat mode (Off / All / 1)";
+      var repeatBtn = createIconButton({
+        icon: pmState.repeat === "one" ? "repeat-one" : "repeat",
+        className: "btn-sm" + (repeatActive ? " btn-toggle-active" : ""),
+        label: repeatButtonLabel(pmState.repeat),
+        title: repeatButtonTooltip(pmState.repeat),
+        pressed: repeatActive
+      });
       repeatBtn.addEventListener("click", function (e) {
         e.stopPropagation();
         var nextMode = buildPlayMode(pmState.shuffle, nextRepeatMode(pmState.repeat));
         triggerSetPlayMode(group.coordinator_id, nextMode);
       });
-      actions.appendChild(repeatBtn);
+      modeActions.appendChild(repeatBtn);
 
       if (state.speakers.length > 1) {
         var isEditing = state.editingGroupCoordId === group.coordinator_id;
-        var grpBtn = document.createElement("button");
-        grpBtn.type = "button";
-        grpBtn.className = "btn-sm" + (isEditing ? " btn-primary" : "");
-        grpBtn.textContent = isEditing ? "Close Group" : "Group\u2026";
+        var grpBtn = createIconButton({
+          icon: "group",
+          className: "btn-sm" + (isEditing ? " btn-primary" : ""),
+          label: isEditing ? "Close speaker group editor" : "Edit speaker group",
+          title: isEditing ? "Close group editor" : "Group speakers",
+          expanded: isEditing
+        });
         grpBtn.addEventListener("click", function (e) {
           e.stopPropagation();
           state.editingGroupCoordId = isEditing ? "" : group.coordinator_id;
           renderSpeakersAndGroups();
         });
-        actions.appendChild(grpBtn);
+        modeActions.appendChild(grpBtn);
       }
+
+      actions.appendChild(modeActions);
 
       head.appendChild(actions);
       card.appendChild(head);
@@ -751,13 +944,17 @@
       leader.textContent = "Leader";
       left.appendChild(leader);
     } else if (!member.is_coordinator) {
-      var ungroupBtn = document.createElement("button");
-      ungroupBtn.type = "button";
-      ungroupBtn.className = "btn-sm";
-      ungroupBtn.textContent = "Ungroup";
+      var ungroupBtn = createIconButton({
+        icon: "ungroup",
+        className: "btn-sm",
+        label: "Ungroup " + member.name,
+        title: "Ungroup " + member.name
+      });
       ungroupBtn.addEventListener("click", function () {
-        ungroupBtn.disabled = true;
-        triggerUngroup(member.id, member.name);
+        setButtonBusy(ungroupBtn, true);
+        triggerUngroup(member.id, member.name).finally(function () {
+          setButtonBusy(ungroupBtn, false);
+        });
       });
       left.appendChild(ungroupBtn);
     }
@@ -908,11 +1105,13 @@
       main.appendChild(meta);
       row.appendChild(main);
 
-      var playBtn = document.createElement("button");
-      playBtn.type = "button";
-      playBtn.className = "btn-primary";
-      playBtn.textContent = "Play";
-      playBtn.disabled = !state.selectedSpeakerId;
+      var playBtn = createIconButton({
+        icon: "play",
+        className: "btn-primary",
+        label: "Play " + st.title,
+        title: "Play",
+        disabled: !state.selectedSpeakerId
+      });
       playBtn.addEventListener("click", function () {
         triggerPlayStation(st, playBtn);
       });
@@ -964,7 +1163,11 @@
         state.spotify.recentLoaded = true;
         checkSpotifyLibraryContains(state.spotify.recent);
         if (forceRefresh) {
-          showSpotifyToast("Loaded " + state.spotify.recent.length + " recently played track(s).", "ok");
+          var recentCount = state.spotify.recent.length;
+          showSpotifyToast(
+            "Loaded " + recentCount + " recently played " + (recentCount === 1 ? "playlist/album." : "playlists & albums."),
+            "ok"
+          );
         }
       })
       .catch(function (err) {
@@ -1193,7 +1396,7 @@
   }
 
   function saveSpotifyToLibrary(uris, btn, label) {
-    if (btn) btn.disabled = true;
+    if (btn) setButtonBusy(btn, true);
     return apiJSON("/api/spotify/library", "PUT", { uris: uris })
       .then(function (data) {
         var savedURIs = Array.isArray(data.uris) ? data.uris : uris;
@@ -1218,12 +1421,12 @@
         return false;
       })
       .finally(function () {
-        if (btn) btn.disabled = false;
+        if (btn) setButtonBusy(btn, false);
       });
   }
 
   function removeSpotifyFromLibrary(uris, btn, label) {
-    if (btn) btn.disabled = true;
+    if (btn) setButtonBusy(btn, true);
     return apiJSON("/api/spotify/library", "DELETE", { uris: uris })
       .then(function (data) {
         var removedURIs = Array.isArray(data.uris) ? data.uris : uris;
@@ -1249,7 +1452,7 @@
         return false;
       })
       .finally(function () {
-        if (btn) btn.disabled = false;
+        if (btn) setButtonBusy(btn, false);
       });
   }
 
@@ -1279,31 +1482,63 @@
       });
   }
 
+  function recordLocalRecentInState(item) {
+    if (!item || (item.type !== "playlist" && item.type !== "album") || !item.uri || !item.name) {
+      return;
+    }
+    var copy = {
+      id: item.id || "",
+      type: item.type,
+      uri: item.uri,
+      name: item.name,
+      subtitle: item.subtitle || "",
+      image_url: item.image_url || "",
+      track_count: item.track_count || 0,
+      played_at: new Date().toISOString()
+    };
+    var next = [copy];
+    var existing = Array.isArray(state.spotify.recent) ? state.spotify.recent : [];
+    for (var i = 0; i < existing.length && next.length < 20; i++) {
+      if (existing[i] && existing[i].uri !== copy.uri) {
+        next.push(existing[i]);
+      }
+    }
+    state.spotify.recent = next;
+  }
+
   function triggerPlaySpotify(item, mode, btn) {
     var targetId = state.selectedSpeakerId;
     if (!targetId) {
       showSpotifyToast("Select a Sonos speaker or group first.", "err");
       return;
     }
-    var origText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = mode === "queue" ? "Adding\u2026" : "Starting\u2026";
+    setButtonBusy(btn, true);
     apiJSON("/api/spotify/play", "POST", {
       speaker_id: targetId,
       uri: item.uri,
       title: item.name,
+      subtitle: item.subtitle || "",
+      image_url: item.image_url || "",
+      track_count: item.track_count || 0,
       mode: mode
     }).then(function () {
       var targetName = getGroupNameByCoordId(targetId);
       if (mode === "queue") {
         showSpotifyToast("Queued \"" + item.name + "\" on " + targetName + ".", "ok");
-      } else if (mode === "shuffle") {
-        showSpotifyToast("Shuffling \"" + item.name + "\" on " + targetName + ".", "ok");
-        setTimeout(function () {
-          loadState(false);
-        }, 650);
       } else {
-        showSpotifyToast("Playing \"" + item.name + "\" on " + targetName + ".", "ok");
+        if (item.type === "playlist" || item.type === "album") {
+          recordLocalRecentInState(item);
+          state.spotify.recentLoaded = false;
+          if (state.spotify.tab === "home" && !state.spotify.detail) {
+            renderSpotify();
+            loadSpotifyRecent(false);
+          }
+        }
+        if (mode === "shuffle") {
+          showSpotifyToast("Shuffling \"" + item.name + "\" on " + targetName + ".", "ok");
+        } else {
+          showSpotifyToast("Playing \"" + item.name + "\" on " + targetName + ".", "ok");
+        }
         setTimeout(function () {
           loadState(false);
         }, 650);
@@ -1311,8 +1546,8 @@
     }).catch(function (err) {
       showSpotifyToast("Sonos Spotify playback failed: " + err.message, "err");
     }).finally(function () {
+      setButtonBusy(btn, false);
       btn.disabled = !state.selectedSpeakerId;
-      btn.textContent = origText;
     });
   }
 
@@ -1322,10 +1557,8 @@
       showSpotifyToast("Select a Sonos speaker or group first.", "err");
       return;
     }
-    var origText = btn.textContent;
     state.spotify.playingLiked = true;
-    btn.disabled = true;
-    btn.textContent = "Starting\u2026";
+    setButtonBusy(btn, true);
     apiJSON("/api/spotify/play-liked", "POST", {
       speaker_id: targetId,
       mode: mode,
@@ -1342,7 +1575,7 @@
       showSpotifyToast("Could not play liked songs: " + err.message, "err");
     }).finally(function () {
       state.spotify.playingLiked = false;
-      btn.textContent = origText;
+      setButtonBusy(btn, false);
       updateSpotifySpeakerAvailability();
     });
   }
@@ -1368,7 +1601,7 @@
     var mode = (opts && opts.mode) || "library";
     var indexNum = opts && opts.index;
     var row = document.createElement("div");
-    row.className = "station-row";
+    row.className = "station-row spotify-row";
 
     var main = document.createElement("div");
     var isContainer = (item.type === "playlist" || item.type === "album") && !!item.id && mode !== "detail-header";
@@ -1442,21 +1675,28 @@
       actions.appendChild(dur);
     }
 
+    var itemName = item.name || "item";
+
     if (mode === "library") {
-      var removeBtn = document.createElement("button");
-      removeBtn.type = "button";
-      removeBtn.className = "btn-sm";
-      removeBtn.textContent = "Remove";
+      var removeBtn = createIconButton({
+        icon: "trash",
+        className: "btn-sm btn-icon-danger",
+        label: "Remove " + itemName + " from library",
+        title: "Remove from library"
+      });
       removeBtn.addEventListener("click", function () {
         removeSpotifyFromLibrary([item.uri], removeBtn, item.name ? "\"" + item.name + "\"" : "item");
       });
       actions.appendChild(removeBtn);
     } else if (mode === "search" || mode === "home" || mode === "track") {
       var isSaved = !!state.spotify.savedMap[item.uri];
-      var libBtn = document.createElement("button");
-      libBtn.type = "button";
-      libBtn.className = "btn-sm" + (isSaved ? " btn-saved" : "");
-      libBtn.textContent = isSaved ? "In Library" : "+ Library";
+      var libBtn = createIconButton({
+        icon: isSaved ? "library-saved" : "library-add",
+        className: "btn-sm" + (isSaved ? " btn-saved" : ""),
+        label: (isSaved ? "Remove " : "Save ") + itemName + (isSaved ? " from library" : " to library"),
+        title: isSaved ? "In library (click to remove)" : "Add to library",
+        pressed: isSaved
+      });
       libBtn.addEventListener("click", function () {
         var label = item.name ? "\"" + item.name + "\"" : "item";
         if (state.spotify.savedMap[item.uri]) {
@@ -1468,36 +1708,42 @@
       actions.appendChild(libBtn);
     }
 
-    var queueBtn = document.createElement("button");
-    queueBtn.type = "button";
-    queueBtn.className = "btn-sm";
-    queueBtn.textContent = "Queue";
+    var queueBtn = createIconButton({
+      icon: "queue",
+      className: "btn-sm",
+      label: "Add " + itemName + " to queue",
+      title: "Add to queue",
+      disabled: !state.selectedSpeakerId
+    });
     queueBtn.setAttribute("data-spotify-play-btn", "1");
-    queueBtn.disabled = !state.selectedSpeakerId;
     queueBtn.addEventListener("click", function () {
       triggerPlaySpotify(item, "queue", queueBtn);
     });
     actions.appendChild(queueBtn);
 
     if (item.type === "playlist" || item.type === "album") {
-      var shuffleBtn = document.createElement("button");
-      shuffleBtn.type = "button";
-      shuffleBtn.className = "btn-sm";
-      shuffleBtn.textContent = "Shuffle";
+      var shuffleBtn = createIconButton({
+        icon: "shuffle",
+        className: "btn-sm",
+        label: "Shuffle " + itemName,
+        title: "Shuffle",
+        disabled: !state.selectedSpeakerId
+      });
       shuffleBtn.setAttribute("data-spotify-play-btn", "1");
-      shuffleBtn.disabled = !state.selectedSpeakerId;
       shuffleBtn.addEventListener("click", function () {
         triggerPlaySpotify(item, "shuffle", shuffleBtn);
       });
       actions.appendChild(shuffleBtn);
     }
 
-    var playBtn = document.createElement("button");
-    playBtn.type = "button";
-    playBtn.className = "btn-primary";
-    playBtn.textContent = "Play";
+    var playBtn = createIconButton({
+      icon: "play",
+      className: "btn-primary",
+      label: "Play " + itemName,
+      title: "Play",
+      disabled: !state.selectedSpeakerId
+    });
     playBtn.setAttribute("data-spotify-play-btn", "1");
-    playBtn.disabled = !state.selectedSpeakerId;
     playBtn.addEventListener("click", function () {
       triggerPlaySpotify(item, "play", playBtn);
     });
@@ -1601,7 +1847,7 @@
     toolbar.className = "stations-toolbar";
 
     var tabs = document.createElement("div");
-    tabs.className = "stations-controls";
+    tabs.className = "stations-controls spotify-tabs";
 
     [
       ["home", "Home"],
@@ -1640,7 +1886,7 @@
     toolbar.appendChild(tabs);
 
     var rightCtrl = document.createElement("div");
-    rightCtrl.className = "stations-controls";
+    rightCtrl.className = "stations-controls spotify-toolbar-actions";
 
     var listContainer = document.createElement("div");
     listContainer.className = "stations-list";
@@ -1648,21 +1894,26 @@
     var isLibraryTab = !state.spotify.detail && (state.spotify.tab === "playlists" || state.spotify.tab === "tracks" || state.spotify.tab === "albums");
     if (isLibraryTab) {
       if (state.spotify.tab === "tracks") {
-        var shuffleLikedBtn = document.createElement("button");
-        shuffleLikedBtn.type = "button";
-        shuffleLikedBtn.className = "btn-primary";
-        shuffleLikedBtn.textContent = "Shuffle All";
+        var likedDisabled = !state.selectedSpeakerId || state.spotify.playingLiked || state.spotify.tracks.length === 0;
+        var shuffleLikedBtn = createIconButton({
+          icon: "shuffle",
+          className: "btn-primary",
+          label: "Shuffle all liked songs",
+          title: "Shuffle all liked songs",
+          disabled: likedDisabled
+        });
         shuffleLikedBtn.setAttribute("data-spotify-liked-btn", "1");
-        shuffleLikedBtn.disabled = !state.selectedSpeakerId || state.spotify.playingLiked || state.spotify.tracks.length === 0;
         shuffleLikedBtn.addEventListener("click", function () {
           triggerPlayLikedSongs("shuffle", shuffleLikedBtn);
         });
 
-        var playLikedBtn = document.createElement("button");
-        playLikedBtn.type = "button";
-        playLikedBtn.textContent = "Play All";
+        var playLikedBtn = createIconButton({
+          icon: "play",
+          label: "Play all liked songs",
+          title: "Play all liked songs",
+          disabled: likedDisabled
+        });
         playLikedBtn.setAttribute("data-spotify-liked-btn", "1");
-        playLikedBtn.disabled = !state.selectedSpeakerId || state.spotify.playingLiked || state.spotify.tracks.length === 0;
         playLikedBtn.addEventListener("click", function () {
           triggerPlayLikedSongs("play", playLikedBtn);
         });
@@ -1687,10 +1938,14 @@
         renderSpotifyActiveTabBody(listContainer);
       });
 
-      var refreshBtn = document.createElement("button");
-      refreshBtn.type = "button";
-      refreshBtn.textContent = "Refresh";
-      refreshBtn.disabled = state.spotify.loadingPlaylists || state.spotify.loadingTracks || state.spotify.loadingAlbums;
+      var isLibLoading = state.spotify.loadingPlaylists || state.spotify.loadingTracks || state.spotify.loadingAlbums;
+      var refreshBtn = createIconButton({
+        icon: "refresh",
+        className: isLibLoading ? "is-spinning" : "",
+        label: "Refresh Spotify library",
+        title: "Refresh",
+        disabled: isLibLoading
+      });
       refreshBtn.addEventListener("click", function () {
         reloadActiveLibraryTab();
       });
@@ -1779,11 +2034,15 @@
         state.spotify.searchQuery = searchInput.value;
       });
 
-      var searchBtn = document.createElement("button");
-      searchBtn.type = "submit";
-      searchBtn.className = "btn-primary";
-      searchBtn.textContent = state.spotify.searching ? "Searching\u2026" : "Search";
-      searchBtn.disabled = state.spotify.searching;
+      var searchBtn = createIconButton({
+        type: "submit",
+        icon: state.spotify.searching ? "spinner" : "search",
+        iconClass: state.spotify.searching ? "icon-spin" : "",
+        className: "btn-primary",
+        label: state.spotify.searching ? "Searching Spotify" : "Search Spotify",
+        title: "Search",
+        disabled: state.spotify.searching
+      });
 
       searchForm.addEventListener("submit", function (e) {
         e.preventDefault();
@@ -1795,8 +2054,7 @@
       container.appendChild(searchForm);
 
       var typeBar = document.createElement("div");
-      typeBar.className = "stations-controls";
-      typeBar.style.marginBottom = "0.75rem";
+      typeBar.className = "stations-controls spotify-tabs spotify-search-types";
       [["all", "All"], ["playlist", "Playlists"], ["album", "Albums"], ["track", "Tracks"]].forEach(function (pair) {
         var tb = document.createElement("button");
         tb.type = "button";
@@ -1833,11 +2091,13 @@
     recentTitle.textContent = "Recently Played";
     recentHead.appendChild(recentTitle);
 
-    var recentRefresh = document.createElement("button");
-    recentRefresh.type = "button";
-    recentRefresh.className = "btn-sm";
-    recentRefresh.textContent = "Refresh";
-    recentRefresh.disabled = state.spotify.loadingRecent;
+    var recentRefresh = createIconButton({
+      icon: "refresh",
+      className: "btn-sm" + (state.spotify.loadingRecent ? " is-spinning" : ""),
+      label: "Refresh recently played",
+      title: "Refresh",
+      disabled: state.spotify.loadingRecent
+    });
     recentRefresh.addEventListener("click", function () {
       loadSpotifyRecent(true);
     });
@@ -1850,7 +2110,7 @@
       var rl = document.createElement("div");
       rl.className = "empty-state";
       var rlp = document.createElement("p");
-      rlp.textContent = "Loading recently played tracks\u2026";
+      rlp.textContent = "Loading recently played playlists & albums\u2026";
       rl.appendChild(rlp);
       recentList.appendChild(rl);
     } else if (state.spotify.recentNeedsReauth) {
@@ -1866,7 +2126,7 @@
       var rem = document.createElement("div");
       rem.className = "empty-state";
       var remp = document.createElement("p");
-      remp.textContent = "No recently played tracks returned by Spotify yet.";
+      remp.textContent = "No recently played playlists or albums found yet.";
       rem.appendChild(remp);
       recentList.appendChild(rem);
     } else {
@@ -1888,7 +2148,7 @@
     topHead.appendChild(topTitle);
 
     var topCtrl = document.createElement("div");
-    topCtrl.className = "stations-controls";
+    topCtrl.className = "stations-controls spotify-range-controls";
 
     [
       ["short_term", "4 Weeks"],
@@ -1910,11 +2170,13 @@
       topCtrl.appendChild(rb);
     });
 
-    var topRefresh = document.createElement("button");
-    topRefresh.type = "button";
-    topRefresh.className = "btn-sm";
-    topRefresh.textContent = "Refresh";
-    topRefresh.disabled = state.spotify.loadingTop;
+    var topRefresh = createIconButton({
+      icon: "refresh",
+      className: "btn-sm" + (state.spotify.loadingTop ? " is-spinning" : ""),
+      label: "Refresh top tracks",
+      title: "Refresh",
+      disabled: state.spotify.loadingTop
+    });
     topRefresh.addEventListener("click", function () {
       loadSpotifyTopTracks(state.spotify.topRange, true);
     });
@@ -1966,10 +2228,14 @@
 
     var backBtn = document.createElement("button");
     backBtn.type = "button";
-    backBtn.className = "btn-sm";
-    backBtn.textContent = "\u2190 Back";
+    backBtn.className = "btn-sm btn-with-icon";
+    backBtn.appendChild(createIcon("arrow-left"));
+    backBtn.appendChild(document.createTextNode("Back"));
     backBtn.addEventListener("click", function () {
       state.spotify.detail = null;
+      if (state.spotify.tab === "home" && !state.spotify.recentLoaded && !state.spotify.recentNeedsReauth) {
+        loadSpotifyRecent(false);
+      }
       renderSpotify();
     });
     navBar.appendChild(backBtn);
@@ -2005,39 +2271,50 @@
     var actions = document.createElement("div");
     actions.className = "spotify-item-actions";
 
-    var playBtn = document.createElement("button");
-    playBtn.type = "button";
-    playBtn.className = "btn-primary";
-    playBtn.textContent = "Play";
+    var itemLabel = item.name || item.type;
+
+    var playBtn = createIconButton({
+      icon: "play",
+      className: "btn-primary",
+      label: "Play " + itemLabel,
+      title: "Play",
+      disabled: !state.selectedSpeakerId
+    });
     playBtn.setAttribute("data-spotify-play-btn", "1");
-    playBtn.disabled = !state.selectedSpeakerId;
     playBtn.addEventListener("click", function () {
       triggerPlaySpotify(item, "play", playBtn);
     });
 
-    var shuffleBtn = document.createElement("button");
-    shuffleBtn.type = "button";
-    shuffleBtn.textContent = "Shuffle";
+    var shuffleBtn = createIconButton({
+      icon: "shuffle",
+      label: "Shuffle " + itemLabel,
+      title: "Shuffle",
+      disabled: !state.selectedSpeakerId
+    });
     shuffleBtn.setAttribute("data-spotify-play-btn", "1");
-    shuffleBtn.disabled = !state.selectedSpeakerId;
     shuffleBtn.addEventListener("click", function () {
       triggerPlaySpotify(item, "shuffle", shuffleBtn);
     });
 
-    var queueBtn = document.createElement("button");
-    queueBtn.type = "button";
-    queueBtn.textContent = "Queue";
+    var queueBtn = createIconButton({
+      icon: "queue",
+      label: "Add " + itemLabel + " to queue",
+      title: "Add to queue",
+      disabled: !state.selectedSpeakerId
+    });
     queueBtn.setAttribute("data-spotify-play-btn", "1");
-    queueBtn.disabled = !state.selectedSpeakerId;
     queueBtn.addEventListener("click", function () {
       triggerPlaySpotify(item, "queue", queueBtn);
     });
 
     var isSaved = !!state.spotify.savedMap[item.uri];
-    var libBtn = document.createElement("button");
-    libBtn.type = "button";
-    libBtn.className = isSaved ? "btn-saved" : "";
-    libBtn.textContent = isSaved ? "In Library" : "+ Library";
+    var libBtn = createIconButton({
+      icon: isSaved ? "library-saved" : "library-add",
+      className: isSaved ? "btn-saved" : "",
+      label: (isSaved ? "Remove " : "Save ") + itemLabel + (isSaved ? " from library" : " to library"),
+      title: isSaved ? "In library (click to remove)" : "Add to library",
+      pressed: isSaved
+    });
     libBtn.addEventListener("click", function () {
       var label = item.name ? "\"" + item.name + "\"" : item.type;
       if (state.spotify.savedMap[item.uri]) {
@@ -2051,8 +2328,8 @@
     actions.appendChild(shuffleBtn);
     actions.appendChild(queueBtn);
     actions.appendChild(libBtn);
-    meta.appendChild(actions);
     header.appendChild(meta);
+    header.appendChild(actions);
     container.appendChild(header);
 
     var trackListContainer = document.createElement("div");

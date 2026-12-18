@@ -70,6 +70,7 @@ func main() {
 		RedirectURI:  redirectURI,
 		RefreshToken: os.Getenv("SPOTIFY_REFRESH_TOKEN"),
 		TokenFile:    tokenFile,
+		RecentFile:   strings.TrimSpace(os.Getenv("SPOTIFY_RECENT_FILE")),
 		Logger:       logger,
 	})
 

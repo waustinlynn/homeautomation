@@ -26,6 +26,7 @@ type SpotifyService interface {
 	ListSavedTracks(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
 	ListSavedAlbums(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
 	ListRecentlyPlayed(ctx context.Context, forceRefresh bool) ([]spotify.Item, error)
+	RecordPlayed(item spotify.Item)
 	ListTopTracks(ctx context.Context, timeRange string, forceRefresh bool) ([]spotify.Item, error)
 	ListPlaylistTracks(ctx context.Context, playlistID string) ([]spotify.Item, error)
 	ListAlbumTracks(ctx context.Context, albumID string) ([]spotify.Item, error)
@@ -51,11 +52,14 @@ type spotifyItemsResponse struct {
 }
 
 type spotifyPlayRequest struct {
-	SpeakerID string `json:"speaker_id"`
-	URI       string `json:"uri"`
-	Title     string `json:"title"`
-	Mode      string `json:"mode"`
-	Shuffle   bool   `json:"shuffle"`
+	SpeakerID  string `json:"speaker_id"`
+	URI        string `json:"uri"`
+	Title      string `json:"title"`
+	Subtitle   string `json:"subtitle,omitempty"`
+	ImageURL   string `json:"image_url,omitempty"`
+	TrackCount int    `json:"track_count,omitempty"`
+	Mode       string `json:"mode"`
+	Shuffle    bool   `json:"shuffle"`
 }
 
 type spotifyPlayLikedRequest struct {
@@ -383,6 +387,15 @@ func registerSpotifyRoutes(mux *http.ServeMux, svc SpotifyService, sonosSvc Sono
 		if err := sonosSvc.PlaySpotify(r.Context(), req.SpeakerID, req.URI, req.Title, queueOnly, shuffle); err != nil {
 			writeSonosError(w, logger, err)
 			return
+		}
+		if !queueOnly && svc != nil {
+			svc.RecordPlayed(spotify.Item{
+				URI:        req.URI,
+				Name:       req.Title,
+				Subtitle:   req.Subtitle,
+				ImageURL:   req.ImageURL,
+				TrackCount: req.TrackCount,
+			})
 		}
 		writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok"}, logger)
 	})

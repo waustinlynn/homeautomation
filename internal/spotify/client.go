@@ -25,10 +25,14 @@ import (
 const (
 	defaultAccountsBaseURL = "https://accounts.spotify.com"
 	defaultAPIBaseURL      = "https://api.spotify.com"
-	authScopes             = "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify user-read-recently-played user-top-read"
+	authScopes             = "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify user-read-recently-played user-read-currently-playing user-top-read"
 	pendingAuthTTL         = 15 * time.Minute
 	maxPendingAuths        = 32
 	maxLibraryURIs         = 40
+	maxRecentItems         = 20
+	maxRecentMetaLookups   = 12
+	recentMetaCacheTTL     = 15 * time.Minute
+	maxRecentMetaCacheSize = 100
 )
 
 var spotifyLibraryIDRegexp = regexp.MustCompile(`^[A-Za-z0-9]+$`)
@@ -40,6 +44,7 @@ type Config struct {
 	RedirectURI      string
 	RefreshToken     string
 	TokenFile        string
+	RecentFile       string
 	AccountsBaseURL  string
 	APIBaseURL       string
 	HTTPClient       *http.Client
@@ -58,14 +63,24 @@ type persistedToken struct {
 	Scope        string `json:"scope,omitempty"`
 }
 
+type persistedRecent struct {
+	Items []Item `json:"items"`
+}
+
+type cachedItemMeta struct {
+	item      Item
+	fetchedAt time.Time
+}
+
 // Client manages Spotify OAuth 2.0 (Auth Code or PKCE), token refresh, playlists, library, and search.
 type Client struct {
 	cfg    Config
 	client *http.Client
 	logger *slog.Logger
 
-	refreshMu sync.Mutex
-	mu        sync.RWMutex
+	refreshMu       sync.Mutex
+	recentPersistMu sync.Mutex
+	mu              sync.RWMutex
 
 	accessToken    string
 	refreshToken   string
@@ -83,6 +98,8 @@ type Client struct {
 	savedAlbumsAt    time.Time
 	recentCache      []Item
 	recentAt         time.Time
+	localRecent      []Item
+	recentMetaCache  map[string]cachedItemMeta
 	topTracksCache   map[string][]Item
 	topTracksAt      map[string]time.Time
 }
@@ -94,6 +111,10 @@ func NewClient(cfg Config) *Client {
 	cfg.RedirectURI = strings.TrimSpace(cfg.RedirectURI)
 	cfg.RefreshToken = strings.TrimSpace(cfg.RefreshToken)
 	cfg.TokenFile = strings.TrimSpace(cfg.TokenFile)
+	cfg.RecentFile = strings.TrimSpace(cfg.RecentFile)
+	if cfg.RecentFile == "" && cfg.TokenFile != "" {
+		cfg.RecentFile = deriveRecentFile(cfg.TokenFile)
+	}
 
 	if strings.TrimSpace(cfg.AccountsBaseURL) == "" {
 		cfg.AccountsBaseURL = defaultAccountsBaseURL
@@ -118,12 +139,13 @@ func NewClient(cfg Config) *Client {
 	}
 
 	c := &Client{
-		cfg:            cfg,
-		client:         client,
-		logger:         logger,
-		pending:        make(map[string]pendingAuth),
-		topTracksCache: make(map[string][]Item),
-		topTracksAt:    make(map[string]time.Time),
+		cfg:             cfg,
+		client:          client,
+		logger:          logger,
+		pending:         make(map[string]pendingAuth),
+		recentMetaCache: make(map[string]cachedItemMeta),
+		topTracksCache:  make(map[string][]Item),
+		topTracksAt:     make(map[string]time.Time),
 	}
 
 	if cfg.TokenFile != "" {
@@ -140,6 +162,14 @@ func NewClient(cfg Config) *Client {
 	if c.refreshToken == "" && cfg.RefreshToken != "" {
 		c.refreshToken = cfg.RefreshToken
 		c.tokenPersisted = true
+	}
+
+	if cfg.RecentFile != "" {
+		if loaded, err := loadRecentFile(cfg.RecentFile); err == nil {
+			c.localRecent = sanitizeRecentItems(loaded, maxRecentItems)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			logger.Warn("failed to load spotify recent file", "path", cfg.RecentFile, "error", err)
+		}
 	}
 
 	return c
@@ -381,6 +411,8 @@ func (c *Client) Disconnect() Status {
 	c.userName = ""
 	c.scope = ""
 	c.tokenPersisted = false
+	c.localRecent = nil
+	c.recentMetaCache = make(map[string]cachedItemMeta)
 	c.invalidateLibraryCachesLocked()
 	tokenFile := c.cfg.TokenFile
 	c.mu.Unlock()
@@ -390,6 +422,7 @@ func (c *Client) Disconnect() Status {
 			c.logger.Warn("failed to remove spotify token file", "path", tokenFile, "error", err)
 		}
 	}
+	c.removeRecentFile()
 	return c.Status(context.Background())
 }
 
@@ -599,7 +632,72 @@ func (c *Client) ListSavedAlbums(ctx context.Context, forceRefresh bool) ([]Item
 	return items, nil
 }
 
-// ListRecentlyPlayed returns the current user's recently played tracks, deduplicated by URI.
+// RecordPlayed records a locally initiated playlist or album play so it appears in Recently Played.
+func (c *Client) RecordPlayed(item Item) {
+	norm, err := NormalizeLibraryURI(item.URI)
+	if err != nil {
+		return
+	}
+	kind, id, ok := splitCanonicalSpotifyURI(norm)
+	if !ok || (kind != "playlist" && kind != "album") {
+		return
+	}
+
+	rec := Item{
+		ID:         id,
+		Type:       kind,
+		URI:        norm,
+		Name:       strings.TrimSpace(item.Name),
+		Subtitle:   strings.TrimSpace(item.Subtitle),
+		ImageURL:   strings.TrimSpace(item.ImageURL),
+		TrackCount: item.TrackCount,
+		PlayedAt:   strings.TrimSpace(item.PlayedAt),
+	}
+
+	c.mu.Lock()
+
+	if cached, found := c.lookupCachedContainerLocked(norm, time.Now()); found {
+		rec = mergeItemFields(rec, cached)
+	}
+	if rec.Name == "" {
+		c.mu.Unlock()
+		return
+	}
+	if rec.PlayedAt == "" {
+		rec.PlayedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+
+	updated := make([]Item, 0, min(len(c.localRecent)+1, maxRecentItems))
+	updated = append(updated, rec)
+	for _, existing := range c.localRecent {
+		if existing.URI == rec.URI {
+			continue
+		}
+		updated = append(updated, existing)
+		if len(updated) >= maxRecentItems {
+			break
+		}
+	}
+	c.localRecent = updated
+	if len(c.recentCache) > 0 && time.Since(c.recentAt) < c.cfg.PlaylistCacheTTL {
+		c.recentCache = mergeRecentItems(updated, c.recentCache, maxRecentItems)
+	} else {
+		c.recentAt = time.Time{}
+	}
+	c.mu.Unlock()
+
+	c.persistLocalRecent()
+}
+
+type recentCandidate struct {
+	kind     string
+	id       string
+	uri      string
+	playedAt string
+	resolved *Item
+}
+
+// ListRecentlyPlayed returns the current user's recently played playlists and albums, deduplicated by URI.
 func (c *Client) ListRecentlyPlayed(ctx context.Context, forceRefresh bool) ([]Item, error) {
 	if c.cfg.ClientID == "" {
 		return nil, ErrNotConfigured
@@ -619,24 +717,135 @@ func (c *Client) ListRecentlyPlayed(ctx context.Context, forceRefresh bool) ([]I
 		return nil, err
 	}
 
-	seen := make(map[string]struct{}, len(resp.Items))
-	items := make([]Item, 0, len(resp.Items))
-	for _, entry := range resp.Items {
-		if entry == nil || entry.Track == nil {
-			continue
+	maxCandidates := maxRecentItems + 10
+	candidates := make([]*recentCandidate, 0, min(len(resp.Items)+1, maxCandidates))
+	seenPrimary := make(map[string]struct{}, maxCandidates)
+
+	c.mu.RLock()
+	curScope := c.scope
+	c.mu.RUnlock()
+	if curScope == "" || hasAllScopes(curScope, []string{"user-read-currently-playing"}) {
+		if curCand := c.fetchCurrentlyPlayingCandidate(ctx); curCand != nil {
+			seenPrimary[curCand.uri] = struct{}{}
+			candidates = append(candidates, curCand)
 		}
-		uri := strings.TrimSpace(entry.Track.URI)
-		if uri == "" {
-			continue
-		}
-		if _, dup := seen[uri]; dup {
-			continue
-		}
-		seen[uri] = struct{}{}
-		item := mapTrack(*entry.Track)
-		item.PlayedAt = entry.PlayedAt
-		items = append(items, item)
 	}
+
+	for _, entry := range resp.Items {
+		if entry == nil || entry.Context == nil {
+			continue
+		}
+		kind, id, normURI, ok := parseSpotifyContainerRef(entry.Context.URI)
+		if !ok {
+			continue
+		}
+		if _, dup := seenPrimary[normURI]; dup {
+			continue
+		}
+
+		cand := &recentCandidate{
+			kind:     kind,
+			id:       id,
+			uri:      normURI,
+			playedAt: strings.TrimSpace(entry.PlayedAt),
+		}
+		if kind == "album" && entry.Track != nil {
+			if albItem, ok := albumItemFromTrack(entry.Track); ok && albItem.URI == normURI {
+				cand.resolved = &albItem
+			}
+		}
+
+		seenPrimary[normURI] = struct{}{}
+		candidates = append(candidates, cand)
+		if len(candidates) >= maxCandidates {
+			break
+		}
+	}
+
+	// Step 1: Resolve unresolved candidates from in-memory caches.
+	now := time.Now()
+	unresolvedPlaylists := false
+	c.mu.RLock()
+	for _, cand := range candidates {
+		if cand.resolved != nil {
+			continue
+		}
+		if item, found := c.lookupCachedContainerLocked(cand.uri, now); found {
+			itemCopy := item
+			cand.resolved = &itemCopy
+		} else if cand.kind == "playlist" {
+			unresolvedPlaylists = true
+		}
+	}
+	c.mu.RUnlock()
+
+	// Step 2: Best-effort match against the user's playlists if any playlist context is still unresolved.
+	if unresolvedPlaylists && (ctx == nil || ctx.Err() == nil) {
+		if pls, err := c.ListPlaylists(ctx, false); err == nil {
+			byURI := make(map[string]Item, len(pls))
+			for _, pl := range pls {
+				if _, _, normURI, ok := parseSpotifyContainerRef(pl.URI); ok {
+					pl.URI = normURI
+					byURI[normURI] = pl
+				} else if pl.URI != "" {
+					byURI[pl.URI] = pl
+				}
+			}
+			for _, cand := range candidates {
+				if cand.resolved == nil && cand.kind == "playlist" {
+					if pl, ok := byURI[cand.uri]; ok {
+						plCopy := pl
+						cand.resolved = &plCopy
+					}
+				}
+			}
+		}
+	}
+
+	// Step 3: Fetch remaining unresolved playlist/album metadata individually (bounded).
+	lookups := 0
+	for _, cand := range candidates {
+		if cand.resolved != nil {
+			continue
+		}
+		if lookups >= maxRecentMetaLookups {
+			break
+		}
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		lookups++
+		item, ok := c.fetchRecentContainerMeta(ctx, cand.kind, cand.id, cand.uri)
+		if ok {
+			itemCopy := item
+			cand.resolved = &itemCopy
+		}
+	}
+
+	// Step 4: Assemble API items preserving order (skip unresolved playlists/albums rather than fabricating albums).
+	apiItems := make([]Item, 0, len(candidates))
+	seenFinal := make(map[string]struct{}, len(candidates))
+	for _, cand := range candidates {
+		if cand.resolved == nil {
+			continue
+		}
+		chosen := *cand.resolved
+		if chosen.URI == "" || chosen.Name == "" {
+			continue
+		}
+		if _, dup := seenFinal[chosen.URI]; dup {
+			continue
+		}
+		seenFinal[chosen.URI] = struct{}{}
+		chosen.PlayedAt = cand.playedAt
+		apiItems = append(apiItems, chosen)
+	}
+
+	c.mu.RLock()
+	localCopy := slices.Clone(c.localRecent)
+	c.mu.RUnlock()
+
+	items := mergeRecentItems(localCopy, apiItems, maxRecentItems)
 
 	c.mu.Lock()
 	c.recentCache = slices.Clone(items)
@@ -644,6 +853,261 @@ func (c *Client) ListRecentlyPlayed(ctx context.Context, forceRefresh bool) ([]I
 	c.mu.Unlock()
 
 	return items, nil
+}
+
+func (c *Client) fetchCurrentlyPlayingCandidate(ctx context.Context) *recentCandidate {
+	var cur apiCurrentlyPlayingResponse
+	if err := c.doAPIJSON(ctx, "/v1/me/player/currently-playing", &cur); err != nil {
+		return nil
+	}
+	if cur.Context == nil {
+		return nil
+	}
+	kind, id, normURI, ok := parseSpotifyContainerRef(cur.Context.URI)
+	if !ok {
+		return nil
+	}
+	var playedAt string
+	if cur.IsPlaying || cur.Timestamp <= 0 {
+		playedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	} else {
+		playedAt = time.UnixMilli(cur.Timestamp).UTC().Format(time.RFC3339Nano)
+	}
+	cand := &recentCandidate{
+		kind:     kind,
+		id:       id,
+		uri:      normURI,
+		playedAt: playedAt,
+	}
+	if kind == "album" && cur.Item != nil {
+		if albItem, ok := albumItemFromTrack(cur.Item); ok && albItem.URI == normURI {
+			cand.resolved = &albItem
+		}
+	}
+	return cand
+}
+
+func (c *Client) lookupCachedContainerLocked(normURI string, now time.Time) (Item, bool) {
+	for _, pl := range c.playlistCache {
+		if _, _, plNorm, ok := parseSpotifyContainerRef(pl.URI); ok && plNorm == normURI {
+			pl.URI = plNorm
+			return pl, true
+		} else if pl.URI == normURI {
+			return pl, true
+		}
+	}
+	for _, al := range c.savedAlbumsCache {
+		if _, _, alNorm, ok := parseSpotifyContainerRef(al.URI); ok && alNorm == normURI {
+			al.URI = alNorm
+			return al, true
+		} else if al.URI == normURI {
+			return al, true
+		}
+	}
+	if cached, ok := c.recentMetaCache[normURI]; ok && now.Sub(cached.fetchedAt) < recentMetaCacheTTL {
+		return cached.item, true
+	}
+	return Item{}, false
+}
+
+func (c *Client) fetchRecentContainerMeta(ctx context.Context, kind, id, normURI string) (Item, bool) {
+	if !spotifyLibraryIDRegexp.MatchString(id) {
+		return Item{}, false
+	}
+	var item Item
+	switch kind {
+	case "playlist":
+		var pl apiPlaylist
+		if err := c.doAPIJSON(ctx, "/v1/playlists/"+id, &pl); err != nil {
+			return Item{}, false
+		}
+		if strings.TrimSpace(pl.Name) == "" {
+			return Item{}, false
+		}
+		item = mapPlaylist(pl)
+	case "album":
+		var al apiAlbum
+		if err := c.doAPIJSON(ctx, "/v1/albums/"+id, &al); err != nil {
+			return Item{}, false
+		}
+		if strings.TrimSpace(al.Name) == "" {
+			return Item{}, false
+		}
+		item = mapAlbum(al)
+	default:
+		return Item{}, false
+	}
+	item.ID = id
+	item.Type = kind
+	item.URI = normURI
+
+	now := time.Now()
+	c.mu.Lock()
+	if c.recentMetaCache == nil {
+		c.recentMetaCache = make(map[string]cachedItemMeta)
+	}
+	if len(c.recentMetaCache) >= maxRecentMetaCacheSize {
+		for k, v := range c.recentMetaCache {
+			if now.Sub(v.fetchedAt) >= recentMetaCacheTTL {
+				delete(c.recentMetaCache, k)
+			}
+		}
+		if len(c.recentMetaCache) >= maxRecentMetaCacheSize {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, v := range c.recentMetaCache {
+				if oldestKey == "" || v.fetchedAt.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = v.fetchedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(c.recentMetaCache, oldestKey)
+			}
+		}
+	}
+	c.recentMetaCache[normURI] = cachedItemMeta{item: item, fetchedAt: now}
+	c.mu.Unlock()
+
+	return item, true
+}
+
+func splitCanonicalSpotifyURI(normURI string) (kind, id string, ok bool) {
+	parts := strings.Split(normURI, ":")
+	if len(parts) != 3 || parts[0] != "spotify" {
+		return "", "", false
+	}
+	return parts[1], parts[2], true
+}
+
+func parseSpotifyContainerRef(rawURI string) (kind, id, normURI string, ok bool) {
+	norm, err := NormalizeLibraryURI(rawURI)
+	if err != nil {
+		return "", "", "", false
+	}
+	k, i, ok := splitCanonicalSpotifyURI(norm)
+	if !ok || (k != "playlist" && k != "album") {
+		return "", "", "", false
+	}
+	return k, i, norm, true
+}
+
+func albumItemFromTrack(tr *apiTrack) (Item, bool) {
+	if tr == nil || tr.Album == nil {
+		return Item{}, false
+	}
+	alb := *tr.Album
+	var id, normURI string
+	if kind, parsedID, parsedURI, ok := parseSpotifyContainerRef(alb.URI); ok && kind == "album" {
+		id = parsedID
+		normURI = parsedURI
+	} else {
+		cleanID := strings.TrimSpace(alb.ID)
+		if !spotifyLibraryIDRegexp.MatchString(cleanID) {
+			return Item{}, false
+		}
+		id = cleanID
+		normURI = "spotify:album:" + cleanID
+	}
+	if strings.TrimSpace(alb.Name) == "" {
+		return Item{}, false
+	}
+	alb.ID = id
+	alb.URI = normURI
+	if len(alb.Artists) == 0 && len(tr.Artists) > 0 {
+		alb.Artists = tr.Artists
+	}
+	return mapAlbum(alb), true
+}
+
+func mergeItemFields(primary, secondary Item) Item {
+	if primary.Name == "" {
+		primary.Name = secondary.Name
+	}
+	if primary.Subtitle == "" {
+		primary.Subtitle = secondary.Subtitle
+	}
+	if primary.ImageURL == "" {
+		primary.ImageURL = secondary.ImageURL
+	}
+	if primary.TrackCount == 0 {
+		primary.TrackCount = secondary.TrackCount
+	}
+	return primary
+}
+
+func parsePlayedAt(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, trimmed)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func mergeRecentItems(localItems, apiItems []Item, limit int) []Item {
+	byURI := make(map[string]Item, len(localItems)+len(apiItems))
+	order := make([]string, 0, len(localItems)+len(apiItems))
+
+	insert := func(it Item) {
+		if it.URI == "" || it.Name == "" {
+			return
+		}
+		existing, exists := byURI[it.URI]
+		if !exists {
+			byURI[it.URI] = it
+			order = append(order, it.URI)
+			return
+		}
+		itTime, itOK := parsePlayedAt(it.PlayedAt)
+		exTime, exOK := parsePlayedAt(existing.PlayedAt)
+		if itOK && (!exOK || itTime.After(exTime)) {
+			byURI[it.URI] = mergeItemFields(it, existing)
+		} else {
+			byURI[it.URI] = mergeItemFields(existing, it)
+		}
+	}
+
+	for _, it := range localItems {
+		insert(it)
+	}
+	for _, it := range apiItems {
+		insert(it)
+	}
+
+	merged := make([]Item, 0, len(order))
+	for _, uri := range order {
+		merged = append(merged, byURI[uri])
+	}
+
+	slices.SortStableFunc(merged, func(a, b Item) int {
+		ta, aOK := parsePlayedAt(a.PlayedAt)
+		tb, bOK := parsePlayedAt(b.PlayedAt)
+		if aOK && bOK {
+			if ta.After(tb) {
+				return -1
+			}
+			if tb.After(ta) {
+				return 1
+			}
+			return 0
+		}
+		if aOK && !bOK {
+			return -1
+		}
+		if !aOK && bOK {
+			return 1
+		}
+		return 0
+	})
+
+	if limit > 0 && len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged
 }
 
 // ListTopTracks returns the current user's top tracks for the requested time_range.
@@ -1199,8 +1663,11 @@ func (c *Client) clearTokens() {
 	c.userName = ""
 	c.scope = ""
 	c.tokenPersisted = false
+	c.localRecent = nil
+	c.recentMetaCache = make(map[string]cachedItemMeta)
 	c.invalidateLibraryCachesLocked()
 	c.mu.Unlock()
+	c.removeRecentFile()
 }
 
 func (c *Client) invalidateLibraryCachesLocked() {
@@ -1244,6 +1711,7 @@ func hasLibraryScopes(scope string) bool {
 func hasHistoryScopes(scope string) bool {
 	return hasAllScopes(scope, []string{
 		"user-read-recently-played",
+		"user-read-currently-playing",
 		"user-top-read",
 	})
 }
@@ -1323,11 +1791,25 @@ type apiSavedAlbumPage struct {
 	Next string `json:"next"`
 }
 
+type apiContext struct {
+	Type string `json:"type"`
+	URI  string `json:"uri"`
+	Href string `json:"href"`
+}
+
 type apiRecentlyPlayedResponse struct {
 	Items []*struct {
-		Track    *apiTrack `json:"track"`
-		PlayedAt string    `json:"played_at"`
+		Track    *apiTrack   `json:"track"`
+		PlayedAt string      `json:"played_at"`
+		Context  *apiContext `json:"context"`
 	} `json:"items"`
+}
+
+type apiCurrentlyPlayingResponse struct {
+	Timestamp int64       `json:"timestamp"`
+	IsPlaying bool        `json:"is_playing"`
+	Context   *apiContext `json:"context"`
+	Item      *apiTrack   `json:"item"`
 }
 
 type apiTopTracksResponse struct {
@@ -1476,6 +1958,95 @@ func randomBase64URL(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
+func deriveRecentFile(tokenFile string) string {
+	trimmed := strings.TrimSpace(tokenFile)
+	if trimmed == "" {
+		return ""
+	}
+	dir := filepath.Dir(trimmed)
+	if strings.HasPrefix(filepath.Base(trimmed), ".") {
+		return filepath.Join(dir, ".spotify-recent.json")
+	}
+	return filepath.Join(dir, "spotify-recent.json")
+}
+
+func sanitizeRecentItems(items []Item, limit int) []Item {
+	out := make([]Item, 0, min(len(items), limit))
+	seen := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		kind, id, normURI, ok := parseSpotifyContainerRef(it.URI)
+		if !ok {
+			continue
+		}
+		name := strings.TrimSpace(it.Name)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[normURI]; dup {
+			continue
+		}
+		seen[normURI] = struct{}{}
+		it.ID = id
+		it.Type = kind
+		it.URI = normURI
+		it.Name = name
+		it.Subtitle = strings.TrimSpace(it.Subtitle)
+		it.ImageURL = strings.TrimSpace(it.ImageURL)
+		it.PlayedAt = strings.TrimSpace(it.PlayedAt)
+		out = append(out, it)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func loadRecentFile(path string) ([]Item, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var parsed persistedRecent
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return nil, err
+	}
+	return parsed.Items, nil
+}
+
+func saveRecentFile(path string, items []Item) error {
+	return saveJSONFile(path, persistedRecent{Items: items})
+}
+
+func (c *Client) persistLocalRecent() {
+	c.recentPersistMu.Lock()
+	defer c.recentPersistMu.Unlock()
+
+	c.mu.RLock()
+	path := c.cfg.RecentFile
+	snapshot := slices.Clone(c.localRecent)
+	c.mu.RUnlock()
+
+	if path == "" {
+		return
+	}
+	if err := saveRecentFile(path, snapshot); err != nil {
+		c.logger.Warn("failed to persist spotify recently played", "path", path, "error", err)
+	}
+}
+
+func (c *Client) removeRecentFile() {
+	c.recentPersistMu.Lock()
+	defer c.recentPersistMu.Unlock()
+
+	path := c.cfg.RecentFile
+	if path == "" {
+		return
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		c.logger.Warn("failed to remove spotify recent file", "path", path, "error", err)
+	}
+}
+
 func loadTokenFile(path string) (persistedToken, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -1489,17 +2060,21 @@ func loadTokenFile(path string) (persistedToken, error) {
 }
 
 func saveTokenFile(path string, tok persistedToken) error {
+	return saveJSONFile(path, tok)
+}
+
+func saveJSONFile(path string, v any) error {
 	dir := filepath.Dir(path)
 	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 	}
-	payload, err := json.Marshal(tok)
+	payload, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".spotify-token-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".spotify-*.tmp")
 	if err != nil {
 		return err
 	}

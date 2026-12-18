@@ -1,7 +1,9 @@
 .PHONY: run test build-arm64 docker-build docker-run
 
+PORT ?= 8081
+
 run:
-	PORT=8080 go run ./cmd/server
+	set -a; if [ -f .env ]; then . ./.env; fi; set +a; PORT=$(PORT) go run ./cmd/server
 
 test:
 	go vet ./... && go test -race -v ./...

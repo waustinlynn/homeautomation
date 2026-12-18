@@ -10,11 +10,11 @@ Lightweight Go web server for a Raspberry Pi 5 (4 GB, ARM64) on your home LAN, w
 
 ## Local Development
 
-Run locally on port `8080`:
+Run locally on port `8081` (loads `.env` automatically if present):
 
 ```bash
 make run
-# Visit http://localhost:8080 and http://localhost:8080/healthz
+# Visit http://localhost:8081 and http://localhost:8081/healthz
 ```
 
 Run checks and tests:

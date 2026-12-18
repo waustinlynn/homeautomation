@@ -151,6 +151,8 @@ type stubSpotifyService struct {
 	lastSavedURIs   []string
 	lastRemovedURIs []string
 	lastCheckedURIs []string
+	lastRecorded    spotify.Item
+	recordedCount   int
 	disconnected    bool
 }
 
@@ -194,6 +196,11 @@ func (s *stubSpotifyService) ListSavedAlbums(_ context.Context, _ bool) ([]spoti
 
 func (s *stubSpotifyService) ListRecentlyPlayed(_ context.Context, _ bool) ([]spotify.Item, error) {
 	return s.recent, s.recentErr
+}
+
+func (s *stubSpotifyService) RecordPlayed(item spotify.Item) {
+	s.lastRecorded = item
+	s.recordedCount++
 }
 
 func (s *stubSpotifyService) ListTopTracks(_ context.Context, timeRange string, _ bool) ([]spotify.Item, error) {
@@ -580,7 +587,7 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 		playlists:      []spotify.Item{{ID: "p1", Type: "playlist", URI: "spotify:playlist:P1", Name: "Mix"}},
 		tracks:         []spotify.Item{{ID: "t1", Type: "track", URI: "spotify:track:T1", Name: "Liked Track"}},
 		albums:         []spotify.Item{{ID: "a1", Type: "album", URI: "spotify:album:A1", Name: "Saved Album"}},
-		recent:         []spotify.Item{{ID: "r1", Type: "track", URI: "spotify:track:R1", Name: "Recent Track"}},
+		recent:         []spotify.Item{{ID: "p1", Type: "playlist", URI: "spotify:playlist:P1", Name: "Recent Mix"}},
 		topTracks:      []spotify.Item{{ID: "top1", Type: "track", URI: "spotify:track:TOP1", Name: "Top Track"}},
 		playlistTracks: []spotify.Item{{ID: "pt1", Type: "track", URI: "spotify:track:PT1", Name: "Playlist Track"}},
 		albumTracks:    []spotify.Item{{ID: "at1", Type: "track", URI: "spotify:track:AT1", Name: "Album Track"}},
@@ -647,7 +654,7 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 	// GET recent, top-tracks, playlists/{id}/tracks, albums/{id}/tracks
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/recent", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spotify:track:R1"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spotify:playlist:P1"`) {
 		t.Fatalf("GET recent failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
@@ -711,9 +718,12 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 	// POST play (play, queue, shuffle modes, plus invalid mode -> 400)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
-		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:playlist:P1","title":"Mix","mode":"play"}`)))
+		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:playlist:P1","title":"Mix","subtitle":"Austin · 12 tracks","image_url":"https://img/p1.jpg","track_count":12,"mode":"play"}`)))
 	if rec.Code != http.StatusOK || sonosSvc.lastQueueOnly || sonosSvc.lastShuffle || sonosSvc.lastSpotifyURI != "spotify:playlist:P1" {
 		t.Fatalf("POST play failed: code=%d queueOnly=%v shuffle=%v", rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle)
+	}
+	if spotSvc.recordedCount != 1 || spotSvc.lastRecorded.URI != "spotify:playlist:P1" || spotSvc.lastRecorded.Subtitle != "Austin · 12 tracks" || spotSvc.lastRecorded.ImageURL != "https://img/p1.jpg" || spotSvc.lastRecorded.TrackCount != 12 {
+		t.Fatalf("expected RecordPlayed called with metadata on play, count=%d recorded=%+v", spotSvc.recordedCount, spotSvc.lastRecorded)
 	}
 
 	rec = httptest.NewRecorder()
@@ -722,12 +732,18 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || !sonosSvc.lastQueueOnly || sonosSvc.lastShuffle || sonosSvc.lastSpotifyURI != "spotify:track:T1" {
 		t.Fatalf("POST queue failed: code=%d queueOnly=%v shuffle=%v", rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle)
 	}
+	if spotSvc.recordedCount != 1 {
+		t.Fatalf("expected queue mode not to call RecordPlayed, count=%d", spotSvc.recordedCount)
+	}
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
 		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:playlist:P1","title":"Mix","mode":"shuffle"}`)))
 	if rec.Code != http.StatusOK || sonosSvc.lastQueueOnly || !sonosSvc.lastShuffle {
 		t.Fatalf("POST shuffle failed: code=%d queueOnly=%v shuffle=%v", rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle)
+	}
+	if spotSvc.recordedCount != 2 {
+		t.Fatalf("expected shuffle mode to call RecordPlayed, count=%d", spotSvc.recordedCount)
 	}
 
 	rec = httptest.NewRecorder()
