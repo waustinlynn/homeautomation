@@ -4,3 +4,5 @@ bin/
 .spotify-recent.json
 *.local
 .DS_Store
+.local-data/
+.librespot/

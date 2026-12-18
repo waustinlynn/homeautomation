@@ -68,6 +68,7 @@ type Group struct {
 	Members         []Speaker `json:"members"`
 	PlaybackState   string    `json:"playback_state,omitempty"`
 	NowPlaying      string    `json:"now_playing,omitempty"`
+	CurrentURI      string    `json:"current_uri,omitempty"`
 	PlayMode        string    `json:"play_mode,omitempty"`
 }
 

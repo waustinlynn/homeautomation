@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ type Config struct {
 	SettleDelay     time.Duration
 	SpotifySID      int
 	SpotifySN       int
+	StreamPort      string
 	HTTPClient      *http.Client
 	DiscoverFunc    func(context.Context) ([]string, error)
 	Logger          *slog.Logger
@@ -50,6 +52,11 @@ func NewManager(cfg Config) *Manager {
 	}
 	if cfg.StationCacheTTL <= 0 {
 		cfg.StationCacheTTL = 60 * time.Second
+	}
+	if strings.TrimSpace(cfg.StreamPort) == "" {
+		cfg.StreamPort = "8080"
+	} else {
+		cfg.StreamPort = strings.TrimSpace(cfg.StreamPort)
 	}
 	if cfg.SettleDelay < 0 {
 		cfg.SettleDelay = 0
@@ -205,6 +212,100 @@ func (m *Manager) playViaQueue(ctx context.Context, addr, coordinatorID string, 
 		return err
 	}
 	return nil
+}
+
+// PlayStream tunes the coordinator of speakerID's group to streamURL as a live MP3 radio stream
+// and returns the coordinator speaker ID. If streamURL is empty, it derives the local HTTP
+// /stream/spotify.mp3 URL reachable from the coordinator's IP.
+func (m *Manager) PlayStream(ctx context.Context, speakerID, streamURL, title string) (string, error) {
+	if strings.TrimSpace(speakerID) == "" {
+		return "", fmt.Errorf("%w: speaker_id is required", ErrInvalidArgument)
+	}
+
+	speakers, _, _, err := m.fetchTopology(ctx, false)
+	if err != nil {
+		return "", err
+	}
+	coord, err := resolveCoordinator(speakers, speakerID)
+	if err != nil {
+		return "", err
+	}
+
+	resolvedURL := strings.TrimSpace(streamURL)
+	if resolvedURL == "" {
+		localIP, err := localIPForPeer(coord.IP)
+		if err != nil {
+			return "", fmt.Errorf("determine local stream IP for speaker %s: %w", coord.IP, err)
+		}
+		hostPort := localIP
+		if m.cfg.StreamPort != "" && m.cfg.StreamPort != "80" {
+			hostPort = net.JoinHostPort(localIP, m.cfg.StreamPort)
+		}
+		resolvedURL = "http://" + hostPort + "/stream/spotify.mp3"
+	}
+
+	sonosURI := toSonosRadioURI(resolvedURL)
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle == "" {
+		cleanTitle = "Spotify"
+	}
+	meta := buildBroadcastMetaData(cleanTitle)
+
+	addr := coord.Addr()
+	if err := setAVTransportURI(ctx, m.client, addr, sonosURI, meta); err != nil {
+		return "", err
+	}
+	if err := playAVTransport(ctx, m.client, addr); err != nil {
+		return "", err
+	}
+	return coord.ID, nil
+}
+
+func localIPForPeer(peerIP string) (string, error) {
+	conn, err := net.Dial("udp4", net.JoinHostPort(strings.TrimSpace(peerIP), "1400"))
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	udpAddr, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || udpAddr.IP == nil {
+		return "", errors.New("no local UDP address resolved")
+	}
+	ip4 := udpAddr.IP.To4()
+	if ip4 == nil {
+		return "", errors.New("no local IPv4 address resolved")
+	}
+	return ip4.String(), nil
+}
+
+func toSonosRadioURI(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.HasPrefix(lower, "x-rincon-mp3radio://"):
+		return trimmed
+	case strings.HasPrefix(lower, "http://"):
+		return "x-rincon-mp3radio://" + trimmed[len("http://"):]
+	case strings.HasPrefix(lower, "https://"):
+		return "x-rincon-mp3radio://" + trimmed
+	default:
+		return "x-rincon-mp3radio://" + trimmed
+	}
+}
+
+func buildBroadcastMetaData(title string) string {
+	return fmt.Sprintf(
+		`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" `+
+			`xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" `+
+			`xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" `+
+			`xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">`+
+			`<item id="-1" parentID="-1" restricted="true">`+
+			`<dc:title>%s</dc:title>`+
+			`<upnp:class>object.item.audioItem.audioBroadcast</upnp:class>`+
+			`<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">SA_RINCON65031_</desc>`+
+			`</item></DIDL-Lite>`,
+		xmlEscape(title),
+	)
 }
 
 // PlaySpotify plays or queues a Spotify playlist, album, or track on the group containing speakerID.
@@ -790,6 +891,7 @@ func (m *Manager) enrichState(ctx context.Context, speakers []Speaker, groups []
 	type coordInfo struct {
 		state      string
 		nowPlaying string
+		currentURI string
 		playMode   string
 	}
 
@@ -817,7 +919,7 @@ func (m *Manager) enrichState(ctx context.Context, speakers []Speaker, groups []
 			defer wg.Done()
 			addr := c.Addr()
 			state, _ := getTransportInfo(enrichCtx, m.client, addr)
-			_, mediaMeta, _ := getMediaInfo(enrichCtx, m.client, addr)
+			currentURI, mediaMeta, _ := getMediaInfo(enrichCtx, m.client, addr)
 			trackMeta, _ := getPositionInfo(enrichCtx, m.client, addr)
 			nowPlaying := parseNowPlaying(mediaMeta, trackMeta)
 			playMode, _ := getTransportSettings(enrichCtx, m.client, addr)
@@ -825,6 +927,7 @@ func (m *Manager) enrichState(ctx context.Context, speakers []Speaker, groups []
 			mu.Lock()
 			coordMap[c.ID].state = state
 			coordMap[c.ID].nowPlaying = nowPlaying
+			coordMap[c.ID].currentURI = currentURI
 			coordMap[c.ID].playMode = playMode
 			mu.Unlock()
 		}(coord)
@@ -863,6 +966,7 @@ func (m *Manager) enrichState(ctx context.Context, speakers []Speaker, groups []
 		if info, ok := coordMap[groups[i].CoordinatorID]; ok {
 			groups[i].PlaybackState = info.state
 			groups[i].NowPlaying = info.nowPlaying
+			groups[i].CurrentURI = info.currentURI
 			groups[i].PlayMode = info.playMode
 		}
 		for j := range groups[i].Members {

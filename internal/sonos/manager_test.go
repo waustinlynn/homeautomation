@@ -643,3 +643,74 @@ func TestManager_PlayModeAndShuffle(t *testing.T) {
 		t.Fatalf("unexpected PlaySpotifyTracks actions:\ngot:  %v\nwant: %v", officeActions, want)
 	}
 }
+
+func TestToSonosRadioURIAndPlayStream(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"http://192.168.1.50:8080/stream/spotify.mp3", "x-rincon-mp3radio://192.168.1.50:8080/stream/spotify.mp3"},
+		{"HTTP://10.0.0.5/stream/spotify.mp3", "x-rincon-mp3radio://10.0.0.5/stream/spotify.mp3"},
+		{"https://audio.example.com/stream.mp3", "x-rincon-mp3radio://https://audio.example.com/stream.mp3"},
+		{"x-rincon-mp3radio://192.168.1.50/stream/spotify.mp3", "x-rincon-mp3radio://192.168.1.50/stream/spotify.mp3"},
+	}
+	for _, tc := range cases {
+		if got := toSonosRadioURI(tc.in); got != tc.want {
+			t.Errorf("toSonosRadioURI(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	lan := newFakeSonosLAN(t)
+	mgr := newTestManager(lan)
+	mgr.cfg.StreamPort = "8081"
+	ctx := context.Background()
+
+	// PlayStream routes to coordinator even when member speaker is targeted.
+	coordID, err := mgr.PlayStream(ctx, "RINCON_KITCHEN01400", "", "Spotify & Friends")
+	if err != nil {
+		t.Fatalf("PlayStream (derived URL) failed: %v", err)
+	}
+	if coordID != "RINCON_LIVING01400" {
+		t.Fatalf("expected coordinator RINCON_LIVING01400, got %q", coordID)
+	}
+
+	lan.mu.Lock()
+	living := lan.speakers["RINCON_LIVING01400"]
+	livingURI := living.currentURI
+	livingMD := living.currentMD
+	livingActions := slices.Clone(living.actions)
+	kitchenActions := slices.Clone(lan.speakers["RINCON_KITCHEN01400"].actions)
+	lan.speakers["RINCON_LIVING01400"].actions = nil
+	lan.mu.Unlock()
+
+	if len(kitchenActions) != 0 {
+		t.Fatalf("expected no direct actions on member speaker, got %v", kitchenActions)
+	}
+	if !strings.HasPrefix(livingURI, "x-rincon-mp3radio://") || !strings.Contains(livingURI, ":8081/stream/spotify.mp3") {
+		t.Fatalf("unexpected derived stream URI: %q", livingURI)
+	}
+	if !strings.Contains(livingMD, "object.item.audioItem.audioBroadcast") || !strings.Contains(livingMD, "Spotify &amp; Friends") || !strings.Contains(livingMD, "SA_RINCON65031_") {
+		t.Fatalf("unexpected broadcast metadata: %s", livingMD)
+	}
+	if len(livingActions) != 2 || !strings.HasPrefix(livingActions[0], "SetAVTransportURI:x-rincon-mp3radio://") || livingActions[1] != "Play" {
+		t.Fatalf("unexpected coordinator actions: %v", livingActions)
+	}
+
+	// Explicit stream URL override is converted and propagated into Group.CurrentURI.
+	if _, err := mgr.PlayStream(ctx, "RINCON_OFFICE01400", "http://192.168.1.99:8080/stream/spotify.mp3", "Spotify"); err != nil {
+		t.Fatalf("PlayStream (explicit URL) failed: %v", err)
+	}
+	state, err := mgr.GetState(ctx, false)
+	if err != nil {
+		t.Fatalf("GetState failed: %v", err)
+	}
+	var officeURI string
+	for _, g := range state.Groups {
+		if g.CoordinatorID == "RINCON_OFFICE01400" {
+			officeURI = g.CurrentURI
+		}
+	}
+	if officeURI != "x-rincon-mp3radio://192.168.1.99:8080/stream/spotify.mp3" {
+		t.Fatalf("expected Group.CurrentURI to reflect stream URI, got %q", officeURI)
+	}
+}

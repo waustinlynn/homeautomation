@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/waustinlynn/homeautomation/internal/connect"
 	"github.com/waustinlynn/homeautomation/internal/sonos"
 	"github.com/waustinlynn/homeautomation/internal/spotify"
 )
@@ -26,6 +27,7 @@ type stubSonosService struct {
 	playErr           error
 	playSpotifyErr    error
 	playTracksErr     error
+	playStreamErr     error
 	playbackErr       error
 	playModeErr       error
 	volumeErr         error
@@ -40,6 +42,9 @@ type stubSonosService struct {
 	lastQueueOnly    bool
 	lastShuffle      bool
 	lastTracks       []sonos.SpotifyTrack
+	lastStreamURL    string
+	lastStreamTitle  string
+	streamCoordID    string
 	lastAction       string
 	lastPlayMode     string
 	lastVolume       int
@@ -76,6 +81,19 @@ func (s *stubSonosService) PlaySpotifyTracks(_ context.Context, speakerID string
 	s.lastQueueOnly = queueOnly
 	s.lastShuffle = shuffle
 	return s.playTracksErr
+}
+
+func (s *stubSonosService) PlayStream(_ context.Context, speakerID, streamURL, title string) (string, error) {
+	s.lastSpeakerID = speakerID
+	s.lastStreamURL = streamURL
+	s.lastStreamTitle = title
+	if s.playStreamErr != nil {
+		return "", s.playStreamErr
+	}
+	if s.streamCoordID != "" {
+		return s.streamCoordID, nil
+	}
+	return speakerID, nil
 }
 
 func (s *stubSonosService) ControlPlayback(_ context.Context, speakerID, action string) error {
@@ -239,7 +257,118 @@ func (s *stubSpotifyService) Search(_ context.Context, query, itemType string) (
 	return s.searchRes, s.searchErr
 }
 
-func newTestHandlerWithServices(sonosSvc SonosService, spotifySvc SpotifyService) http.Handler {
+type stubConnectService struct {
+	status          connect.Status
+	ready           bool
+	queue           connect.Queue
+	queueErr        error
+	pairAuth        connect.DeviceAuth
+	pairErr         error
+	playErr         error
+	addQueueErr     error
+	controlErr      error
+	seekErr         error
+	modeErr         error
+	targetSpeakerID string
+	streamURL       string
+	streamBody      []byte
+
+	lastPlayURI    string
+	lastSkipToURI  string
+	lastShuffle    bool
+	lastQueuedURIs []string
+	lastSeekMs     int64
+	lastRepeatCtx  *bool
+	lastRepeatTr   *bool
+	actions        []string
+	disconnected   bool
+	cancelledPair  bool
+}
+
+func (s *stubConnectService) Status(_ context.Context) connect.Status {
+	st := s.status
+	st.TargetSpeakerID = s.targetSpeakerID
+	return st
+}
+func (s *stubConnectService) IsReady(_ context.Context) bool { return s.ready }
+func (s *stubConnectService) Queue(_ context.Context) (connect.Queue, error) {
+	return s.queue, s.queueErr
+}
+func (s *stubConnectService) StartPairing(_ context.Context) (connect.DeviceAuth, error) {
+	return s.pairAuth, s.pairErr
+}
+func (s *stubConnectService) CancelPairing(_ context.Context) (connect.Status, error) {
+	s.cancelledPair = true
+	return s.Status(context.Background()), nil
+}
+func (s *stubConnectService) Disconnect(_ context.Context) (connect.Status, error) {
+	s.disconnected = true
+	s.targetSpeakerID = ""
+	st := s.Status(context.Background())
+	st.Authenticated = false
+	return st, nil
+}
+func (s *stubConnectService) Play(_ context.Context, uri, skipToURI string, shuffle bool) error {
+	s.lastPlayURI = uri
+	s.lastSkipToURI = skipToURI
+	s.lastShuffle = shuffle
+	s.actions = append(s.actions, "play:"+uri)
+	return s.playErr
+}
+func (s *stubConnectService) AddToQueue(_ context.Context, uri string) error {
+	s.lastQueuedURIs = append(s.lastQueuedURIs, uri)
+	return s.addQueueErr
+}
+func (s *stubConnectService) Pause(_ context.Context) error {
+	s.actions = append(s.actions, "pause")
+	return s.controlErr
+}
+func (s *stubConnectService) Resume(_ context.Context) error {
+	s.actions = append(s.actions, "resume")
+	return s.controlErr
+}
+func (s *stubConnectService) PlayPause(_ context.Context) error {
+	s.actions = append(s.actions, "playpause")
+	return s.controlErr
+}
+func (s *stubConnectService) Next(_ context.Context) error {
+	s.actions = append(s.actions, "next")
+	return s.controlErr
+}
+func (s *stubConnectService) Prev(_ context.Context) error {
+	s.actions = append(s.actions, "prev")
+	return s.controlErr
+}
+func (s *stubConnectService) Seek(_ context.Context, positionMs int64) error {
+	s.lastSeekMs = positionMs
+	return s.seekErr
+}
+func (s *stubConnectService) SetShuffle(_ context.Context, enabled bool) error {
+	s.lastShuffle = enabled
+	return s.modeErr
+}
+func (s *stubConnectService) SetRepeatContext(_ context.Context, enabled bool) error {
+	v := enabled
+	s.lastRepeatCtx = &v
+	return s.modeErr
+}
+func (s *stubConnectService) SetRepeatTrack(_ context.Context, enabled bool) error {
+	v := enabled
+	s.lastRepeatTr = &v
+	return s.modeErr
+}
+func (s *stubConnectService) TargetSpeakerID() string     { return s.targetSpeakerID }
+func (s *stubConnectService) SetTargetSpeakerID(id string) { s.targetSpeakerID = id }
+func (s *stubConnectService) StreamURLOverride() string    { return s.streamURL }
+func (s *stubConnectService) ServeStream(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "audio/mpeg")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead && len(s.streamBody) > 0 {
+		_, _ = w.Write(s.streamBody)
+	}
+}
+
+func newTestHandlerWithAllServices(sonosSvc SonosService, spotifySvc SpotifyService, connectSvc ConnectService) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	info := BuildInfo{
 		Version:   "v0.1.0",
@@ -247,7 +376,11 @@ func newTestHandlerWithServices(sonosSvc SonosService, spotifySvc SpotifyService
 		StartedAt: time.Now().Add(-5 * time.Second),
 		Hostname:  "pi5-test",
 	}
-	return NewHandler(info, sonosSvc, spotifySvc, logger)
+	return NewHandler(info, sonosSvc, spotifySvc, connectSvc, logger)
+}
+
+func newTestHandlerWithServices(sonosSvc SonosService, spotifySvc SpotifyService) http.Handler {
+	return newTestHandlerWithAllServices(sonosSvc, spotifySvc, nil)
 }
 
 func newTestHandlerWithSonos(svc SonosService) http.Handler {
@@ -833,5 +966,217 @@ func TestSpotifyAPIErrorMapping(t *testing.T) {
 	hNil.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/status", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when spotify service is nil, got %d", rec.Code)
+	}
+}
+
+func TestConnectRoutesAndOrchestration(t *testing.T) {
+	sonosSvc := &stubSonosService{
+		streamCoordID: "RINCON_LIVING",
+		state: sonos.State{
+			Speakers: []sonos.Speaker{
+				{ID: "RINCON_LIVING", Name: "Living Room", CoordinatorID: "RINCON_LIVING", IsCoordinator: true},
+				{ID: "RINCON_OFFICE", Name: "Office", CoordinatorID: "RINCON_OFFICE", IsCoordinator: true},
+			},
+			Groups: []sonos.Group{
+				{
+					ID:              "G1",
+					CoordinatorID:   "RINCON_LIVING",
+					CoordinatorName: "Living Room",
+					CurrentURI:      "x-rincon-mp3radio://192.168.1.50:8080/stream/spotify.mp3",
+					Members:         []sonos.Speaker{{ID: "RINCON_LIVING", Name: "Living Room"}},
+				},
+				{
+					ID:              "G2",
+					CoordinatorID:   "RINCON_OFFICE",
+					CoordinatorName: "Office",
+					CurrentURI:      "x-sonosapi-stream:s1",
+					Members:         []sonos.Speaker{{ID: "RINCON_OFFICE", Name: "Office"}},
+				},
+			},
+		},
+	}
+	spotSvc := &stubSpotifyService{
+		playlistTracks: []spotify.Item{
+			{URI: "spotify:track:PT1", Name: "Playlist Song 1"},
+			{URI: "spotify:track:PT2", Name: "Playlist Song 2"},
+		},
+		tracks: []spotify.Item{
+			{URI: "spotify:track:LIKED1", Name: "Liked Song 1"},
+		},
+	}
+	connSvc := &stubConnectService{
+		ready:     true,
+		streamURL: "http://192.168.1.50:8080/stream/spotify.mp3",
+		streamBody: []byte("MP3DATA"),
+		status: connect.Status{
+			Enabled:        true,
+			Running:        true,
+			Authenticated:  true,
+			PlaybackReady:  true,
+			ShuffleContext: true,
+			RepeatContext:  true,
+			Track: &connect.Track{
+				URI:         "spotify:track:T1",
+				Name:        "Song One",
+				ArtistNames: []string{"Artist A", "Artist B"},
+				PositionMs:  10000,
+				DurationMs:  180000,
+			},
+		},
+		queue: connect.Queue{
+			NextTracks: []connect.QueueEntry{
+				{URI: "spotify:track:T2", Provider: "autoplay"},
+			},
+		},
+		pairAuth: connect.DeviceAuth{URL: "https://spotify.com/pair", Code: "XY12-3456"},
+	}
+
+	h := newTestHandlerWithAllServices(sonosSvc, spotSvc, connSvc)
+
+	// GET & HEAD /stream/spotify.mp3
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, "/stream/spotify.mp3", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "audio/mpeg" || rec.Body.Len() != 0 {
+		t.Fatalf("HEAD stream failed: code=%d ct=%q len=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stream/spotify.mp3", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "MP3DATA" {
+		t.Fatalf("GET stream failed: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// POST /api/spotify/play with context_uri + track URI uses Connect and tunes Sonos.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_LIVING","uri":"spotify:track:T5","context_uri":"spotify:album:ALB1","title":"Song 5","mode":"shuffle"}`)))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"engine":"connect"`) {
+		t.Fatalf("POST /api/spotify/play connect failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if connSvc.lastPlayURI != "spotify:album:ALB1" || connSvc.lastSkipToURI != "spotify:track:T5" || !connSvc.lastShuffle {
+		t.Fatalf("unexpected connect Play args: uri=%q skip=%q shuffle=%v", connSvc.lastPlayURI, connSvc.lastSkipToURI, connSvc.lastShuffle)
+	}
+	if connSvc.targetSpeakerID != "RINCON_LIVING" || sonosSvc.lastStreamURL != "http://192.168.1.50:8080/stream/spotify.mp3" {
+		t.Fatalf("expected Sonos PlayStream called and target recorded: target=%q url=%q", connSvc.targetSpeakerID, sonosSvc.lastStreamURL)
+	}
+
+	// POST /api/spotify/play in queue mode adds playlist tracks via Connect.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_LIVING","uri":"spotify:playlist:PL1","mode":"queue"}`)))
+	if rec.Code != http.StatusOK || len(connSvc.lastQueuedURIs) != 2 || connSvc.lastQueuedURIs[0] != "spotify:track:PT1" {
+		t.Fatalf("POST queue via connect failed: code=%d queued=%v body=%s", rec.Code, connSvc.lastQueuedURIs, rec.Body.String())
+	}
+
+	// POST /api/spotify/play-liked plays spotify:collection:tracks via Connect.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play-liked",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_LIVING","mode":"shuffle"}`)))
+	if rec.Code != http.StatusOK || connSvc.lastPlayURI != "spotify:collection:tracks" || !strings.Contains(rec.Body.String(), `"engine":"connect"`) {
+		t.Fatalf("POST play-liked via connect failed: code=%d uri=%q body=%s", rec.Code, connSvc.lastPlayURI, rec.Body.String())
+	}
+
+	// GET /api/sonos/state enriches stream group with Connect track & play mode.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sonos/state", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/sonos/state failed: code=%d", rec.Code)
+	}
+	var enriched sonos.State
+	if err := json.Unmarshal(rec.Body.Bytes(), &enriched); err != nil {
+		t.Fatalf("decode sonos state: %v", err)
+	}
+	if enriched.Groups[0].NowPlaying != "Song One \u2014 Artist A, Artist B" || enriched.Groups[0].PlaybackState != "PLAYING" || enriched.Groups[0].PlayMode != "SHUFFLE" {
+		t.Fatalf("unexpected enriched stream group: %+v", enriched.Groups[0])
+	}
+	if enriched.Groups[1].NowPlaying != "" {
+		t.Fatalf("did not expect non-stream group enriched: %+v", enriched.Groups[1])
+	}
+
+	// POST /api/sonos/playback & /api/sonos/play-mode route through Connect when active on that speaker.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sonos/playback",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_LIVING","action":"next"}`)))
+	if rec.Code != http.StatusOK || connSvc.actions[len(connSvc.actions)-1] != "next" {
+		t.Fatalf("expected sonos playback next routed to connect: code=%d actions=%v", rec.Code, connSvc.actions)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sonos/play-mode",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_LIVING","play_mode":"REPEAT_ONE"}`)))
+	if rec.Code != http.StatusOK || connSvc.lastShuffle || connSvc.lastRepeatTr == nil || !*connSvc.lastRepeatTr {
+		t.Fatalf("expected sonos play-mode routed to connect: code=%d shuffle=%v repeatTrack=%v", rec.Code, connSvc.lastShuffle, connSvc.lastRepeatTr)
+	}
+
+	// Connect REST endpoints: status, queue, pair, cancel-pair, seek, mode, transfer, control, disconnect.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/connect/status", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"target_speaker_id":"RINCON_LIVING"`) {
+		t.Fatalf("GET connect status failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/connect/queue", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"provider":"autoplay"`) {
+		t.Fatalf("GET connect queue failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/connect/seek",
+		bytes.NewBufferString(`{"position_ms":42000}`)))
+	if rec.Code != http.StatusOK || connSvc.lastSeekMs != 42000 {
+		t.Fatalf("POST connect seek failed: code=%d seek=%d", rec.Code, connSvc.lastSeekMs)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/connect/mode",
+		bytes.NewBufferString(`{"repeat_context":true}`)))
+	if rec.Code != http.StatusOK || connSvc.lastRepeatCtx == nil || !*connSvc.lastRepeatCtx || connSvc.lastRepeatTr == nil || *connSvc.lastRepeatTr {
+		t.Fatalf("POST connect mode failed: code=%d ctx=%v tr=%v", rec.Code, connSvc.lastRepeatCtx, connSvc.lastRepeatTr)
+	}
+
+	sonosSvc.streamCoordID = "RINCON_OFFICE"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/connect/transfer",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_OFFICE"}`)))
+	if rec.Code != http.StatusOK || connSvc.targetSpeakerID != "RINCON_OFFICE" || sonosSvc.lastAction != "stop" {
+		t.Fatalf("POST connect transfer failed: code=%d target=%q lastAction=%q", rec.Code, connSvc.targetSpeakerID, sonosSvc.lastAction)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/connect/control",
+		bytes.NewBufferString(`{"action":"pause"}`)))
+	if rec.Code != http.StatusOK || sonosSvc.lastAction != "pause" {
+		t.Fatalf("POST connect pause failed: code=%d sonosAction=%q", rec.Code, sonosSvc.lastAction)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/connect/pair", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":"XY12-3456"`) {
+		t.Fatalf("POST connect pair failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/connect/cancel-pair", nil))
+	if rec.Code != http.StatusOK || !connSvc.cancelledPair {
+		t.Fatalf("POST connect cancel-pair failed: code=%d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/connect/disconnect", nil))
+	if rec.Code != http.StatusOK || !connSvc.disconnected {
+		t.Fatalf("POST connect disconnect failed: code=%d", rec.Code)
+	}
+
+	// Nil connectSvc returns safe disabled status and 503 for stream/controls.
+	hNil := newTestHandler()
+	rec = httptest.NewRecorder()
+	hNil.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/connect/status", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("nil connect status failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	hNil.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stream/spotify.mp3", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for nil connect stream, got %d", rec.Code)
 	}
 }

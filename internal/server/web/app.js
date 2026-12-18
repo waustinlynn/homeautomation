@@ -75,10 +75,21 @@
       loadingPlaylists: false,
       searching: false,
       detail: null
+    },
+    connect: {
+      status: null,
+      queue: null,
+      queueOpen: false,
+      loadingQueue: false,
+      seeking: false,
+      seekPreviewMs: 0,
+      lastSyncAt: 0,
+      lastTrackURI: ""
     }
   };
 
   var volumeTimers = {};
+  var npProgressRefs = null;
   var toastTimer = null;
   var spotifyToastTimer = null;
 
@@ -171,6 +182,14 @@
       ["path", { d: "M19 12H5" }],
       ["path", { d: "M12 19l-7-7 7-7" }]
     ],
+    "queue-list": [
+      ["path", { d: "M8 6h13" }],
+      ["path", { d: "M8 12h13" }],
+      ["path", { d: "M8 18h13" }],
+      ["path", { d: "M3 6h.01" }],
+      ["path", { d: "M3 12h.01" }],
+      ["path", { d: "M3 18h.01" }]
+    ],
     spinner: [
       ["path", { d: "M21 12a9 9 0 1 1-6.22-8.56" }]
     ]
@@ -261,6 +280,7 @@
     spotifyTargetSelect: document.getElementById("spotify-target-select"),
     spotifyStatusPill: document.getElementById("spotify-status-pill"),
     spotifyToast: document.getElementById("spotify-toast"),
+    spotifyNowPlaying: document.getElementById("spotify-now-playing"),
     spotifyContent: document.getElementById("spotify-content"),
     targetSelect: document.getElementById("target-select"),
     stationFilter: document.getElementById("station-filter"),
@@ -398,6 +418,7 @@
     renderTargetSelects();
     renderStations();
     updateSpotifySpeakerAvailability();
+    renderNowPlaying();
   }
 
   function loadState(forceDiscover) {
@@ -497,6 +518,7 @@
       speaker_id: speakerId,
       play_mode: playMode
     }).then(function () {
+      loadConnectStatus();
       return loadState(false);
     }).catch(function (err) {
       showToast("Play mode update failed: " + err.message, "err");
@@ -511,6 +533,7 @@
       var delay = (action === "next" || action === "previous") ? 500 : 350;
       setTimeout(function () {
         loadState(false);
+        loadConnectStatus();
       }, delay);
     }).catch(function (err) {
       showToast("Playback command failed: " + err.message, "err");
@@ -570,6 +593,7 @@
       showToast("Playing \"" + station.title + "\" on " + targetName + ".", "ok");
       setTimeout(function () {
         loadState(false);
+        loadConnectStatus();
       }, 600);
     }).catch(function (err) {
       showToast("Could not play \"" + station.title + "\": " + err.message, "err");
@@ -623,6 +647,7 @@
     renderTargetSelects();
     renderStations();
     updateSpotifySpeakerAvailability();
+    renderNowPlaying();
   }
 
   function renderSpeakersAndGroups() {
@@ -1410,6 +1435,7 @@
         } else {
           renderSpotify();
         }
+        renderNowPlaying();
         return true;
       })
       .catch(function (err) {
@@ -1441,6 +1467,7 @@
         markLibraryCachesStale();
         showSpotifyToast("Removed " + (label || "item") + " from your Spotify library.", "ok");
         renderSpotify();
+        renderNowPlaying();
         return true;
       })
       .catch(function (err) {
@@ -1506,7 +1533,7 @@
     state.spotify.recent = next;
   }
 
-  function triggerPlaySpotify(item, mode, btn) {
+  function triggerPlaySpotify(item, mode, btn, contextURI) {
     var targetId = state.selectedSpeakerId;
     if (!targetId) {
       showSpotifyToast("Select a Sonos speaker or group first.", "err");
@@ -1516,6 +1543,7 @@
     apiJSON("/api/spotify/play", "POST", {
       speaker_id: targetId,
       uri: item.uri,
+      context_uri: contextURI || "",
       title: item.name,
       subtitle: item.subtitle || "",
       image_url: item.image_url || "",
@@ -1525,6 +1553,11 @@
       var targetName = getGroupNameByCoordId(targetId);
       if (mode === "queue") {
         showSpotifyToast("Queued \"" + item.name + "\" on " + targetName + ".", "ok");
+        if (state.connect.queueOpen) {
+          setTimeout(function () {
+            loadConnectQueue();
+          }, 350);
+        }
       } else {
         if (item.type === "playlist" || item.type === "album") {
           recordLocalRecentInState(item);
@@ -1541,6 +1574,10 @@
         }
         setTimeout(function () {
           loadState(false);
+          loadConnectStatus();
+          if (state.connect.queueOpen) {
+            loadConnectQueue();
+          }
         }, 650);
       }
     }).catch(function (err) {
@@ -1567,9 +1604,13 @@
       var targetName = getGroupNameByCoordId(targetId);
       var count = (data && data.count) || 0;
       var verb = mode === "shuffle" ? "Shuffling " : "Playing ";
-      showSpotifyToast(verb + count + " liked song(s) on " + targetName + ".", "ok");
+      showSpotifyToast(verb + (count > 0 ? (count + " ") : "") + "liked song(s) on " + targetName + ".", "ok");
       setTimeout(function () {
         loadState(false);
+        loadConnectStatus();
+        if (state.connect.queueOpen) {
+          loadConnectQueue();
+        }
       }, 650);
     }).catch(function (err) {
       showSpotifyToast("Could not play liked songs: " + err.message, "err");
@@ -1600,6 +1641,7 @@
   function renderSpotifyItemRow(item, opts) {
     var mode = (opts && opts.mode) || "library";
     var indexNum = opts && opts.index;
+    var contextURI = (opts && opts.contextURI) || "";
     var row = document.createElement("div");
     row.className = "station-row spotify-row";
 
@@ -1717,7 +1759,7 @@
     });
     queueBtn.setAttribute("data-spotify-play-btn", "1");
     queueBtn.addEventListener("click", function () {
-      triggerPlaySpotify(item, "queue", queueBtn);
+      triggerPlaySpotify(item, "queue", queueBtn, "");
     });
     actions.appendChild(queueBtn);
 
@@ -1731,7 +1773,7 @@
       });
       shuffleBtn.setAttribute("data-spotify-play-btn", "1");
       shuffleBtn.addEventListener("click", function () {
-        triggerPlaySpotify(item, "shuffle", shuffleBtn);
+        triggerPlaySpotify(item, "shuffle", shuffleBtn, "");
       });
       actions.appendChild(shuffleBtn);
     }
@@ -1745,7 +1787,7 @@
     });
     playBtn.setAttribute("data-spotify-play-btn", "1");
     playBtn.addEventListener("click", function () {
-      triggerPlaySpotify(item, "play", playBtn);
+      triggerPlaySpotify(item, "play", playBtn, contextURI);
     });
     actions.appendChild(playBtn);
 
@@ -2417,7 +2459,11 @@
     }
 
     filtered.forEach(function (entry) {
-      listContainer.appendChild(renderSpotifyItemRow(entry.item, { mode: "track", index: entry.num }));
+      listContainer.appendChild(renderSpotifyItemRow(entry.item, {
+        mode: "track",
+        index: entry.num,
+        contextURI: detail.item.uri
+      }));
     });
   }
 
@@ -2608,12 +2654,513 @@
     });
   });
 
+  // Spotify Connect Now Playing & Queue
+  function loadConnectStatus() {
+    return apiJSON("/api/spotify/connect/status", "GET")
+      .then(function (data) {
+        var prevURI = state.connect.lastTrackURI;
+        var nextURI = (data && data.track && data.track.uri) || "";
+        state.connect.status = data;
+        state.connect.lastSyncAt = Date.now();
+        state.connect.lastTrackURI = nextURI;
+
+        if (nextURI && nextURI !== prevURI) {
+          if (state.spotify.status && state.spotify.status.connected && state.spotify.savedMap[nextURI] === undefined) {
+            checkSpotifyLibraryContains([{ uri: nextURI }]);
+          }
+          if (state.connect.queueOpen) {
+            loadConnectQueue();
+          }
+        }
+        renderNowPlaying();
+      })
+      .catch(function () {
+        // Keep existing state on transient poll failure.
+      });
+  }
+
+  function loadConnectQueue() {
+    if (state.connect.loadingQueue) return Promise.resolve();
+    state.connect.loadingQueue = true;
+    renderNowPlaying();
+    return apiJSON("/api/spotify/connect/queue", "GET")
+      .then(function (data) {
+        state.connect.queue = data;
+      })
+      .catch(function () {
+        // Ignore transient queue fetch errors.
+      })
+      .finally(function () {
+        state.connect.loadingQueue = false;
+        renderNowPlaying();
+      });
+  }
+
+  function triggerConnectControl(action) {
+    var st = state.connect.status;
+    var speakerId = (st && st.target_speaker_id) || state.selectedSpeakerId || "";
+    return apiJSON("/api/spotify/connect/control", "POST", {
+      action: action,
+      speaker_id: speakerId
+    }).then(function () {
+      var delay = (action === "next" || action === "previous") ? 450 : 250;
+      setTimeout(function () {
+        loadConnectStatus();
+        loadState(false);
+        if (state.connect.queueOpen) {
+          loadConnectQueue();
+        }
+      }, delay);
+    }).catch(function (err) {
+      showSpotifyToast("Spotify playback control failed: " + err.message, "err");
+    });
+  }
+
+  function triggerConnectSeek(positionMs) {
+    return apiJSON("/api/spotify/connect/seek", "POST", {
+      position_ms: Math.max(0, Math.round(positionMs))
+    }).then(function () {
+      setTimeout(function () {
+        loadConnectStatus();
+      }, 250);
+    }).catch(function (err) {
+      showSpotifyToast("Seek failed: " + err.message, "err");
+    });
+  }
+
+  function triggerConnectMode(payload) {
+    return apiJSON("/api/spotify/connect/mode", "POST", payload)
+      .then(function () {
+        loadConnectStatus();
+        loadState(false);
+        if (state.connect.queueOpen) {
+          setTimeout(function () {
+            loadConnectQueue();
+          }, 300);
+        }
+      })
+      .catch(function (err) {
+        showSpotifyToast("Could not update Spotify play mode: " + err.message, "err");
+      });
+  }
+
+  function triggerConnectTransfer(speakerId) {
+    return apiJSON("/api/spotify/connect/transfer", "POST", {
+      speaker_id: speakerId
+    }).then(function () {
+      showSpotifyToast("Playing Spotify on " + getGroupNameByCoordId(speakerId) + ".", "ok");
+      setTimeout(function () {
+        loadConnectStatus();
+        loadState(false);
+      }, 350);
+    }).catch(function (err) {
+      showSpotifyToast("Could not move playback: " + err.message, "err");
+    });
+  }
+
+  function getConnectDisplayPositionMs(st) {
+    if (!st || !st.track) return 0;
+    if (state.connect.seeking) return state.connect.seekPreviewMs;
+    var pos = st.track.position_ms || 0;
+    var dur = st.track.duration_ms || 0;
+    if (!st.paused && !st.stopped && !st.buffering && state.connect.lastSyncAt > 0) {
+      pos += Math.max(0, Date.now() - state.connect.lastSyncAt);
+    }
+    if (dur > 0 && pos > dur) pos = dur;
+    if (pos < 0) pos = 0;
+    return pos;
+  }
+
+  function tickNowPlayingProgress() {
+    if (!npProgressRefs) return;
+    var st = state.connect.status;
+    if (!st || !st.authenticated || !st.track || st.paused || st.stopped || state.connect.seeking) {
+      return;
+    }
+    var posMs = getConnectDisplayPositionMs(st);
+    npProgressRefs.slider.value = String(posMs);
+    npProgressRefs.elapsed.textContent = formatDuration(posMs) || "0:00";
+  }
+
+  function connectRepeatState(st) {
+    if (st.repeat_track) return "track";
+    if (st.repeat_context) return "context";
+    return "off";
+  }
+
+  function appendQueueSection(parent, title, entries, showAutoplayPill) {
+    if (!entries || entries.length === 0) return;
+    var section = document.createElement("div");
+    section.className = "np-queue-group";
+
+    var heading = document.createElement("div");
+    heading.className = "np-queue-group-title";
+    heading.textContent = title;
+    section.appendChild(heading);
+
+    entries.slice(0, 15).forEach(function (entry) {
+      var row = document.createElement("div");
+      row.className = "np-queue-row";
+
+      var info = document.createElement("div");
+      info.className = "np-queue-info";
+
+      var nameEl = document.createElement("div");
+      nameEl.className = "np-queue-title";
+      nameEl.textContent = (entry.track && entry.track.name) || entry.uri;
+      info.appendChild(nameEl);
+
+      var subEl = document.createElement("div");
+      subEl.className = "np-queue-sub";
+      var artists = (entry.track && Array.isArray(entry.track.artist_names)) ? entry.track.artist_names.join(", ") : "";
+      if (artists) {
+        var artSpan = document.createElement("span");
+        artSpan.textContent = artists;
+        subEl.appendChild(artSpan);
+      }
+      if (showAutoplayPill || entry.provider === "autoplay") {
+        var ap = document.createElement("span");
+        ap.className = "pill autoplay";
+        ap.textContent = "Autoplay";
+        subEl.appendChild(ap);
+      }
+      if (subEl.childNodes.length > 0) {
+        info.appendChild(subEl);
+      }
+      row.appendChild(info);
+
+      if (entry.track && entry.track.duration_ms > 0) {
+        var dur = document.createElement("span");
+        dur.className = "track-duration";
+        dur.textContent = formatDuration(entry.track.duration_ms);
+        row.appendChild(dur);
+      }
+
+      section.appendChild(row);
+    });
+    parent.appendChild(section);
+  }
+
+  function renderNowPlaying() {
+    var container = els.spotifyNowPlaying;
+    if (!container) return;
+    if (state.connect.seeking) return;
+
+    npProgressRefs = null;
+    container.textContent = "";
+
+    var st = state.connect.status;
+    if (!st || !st.enabled) {
+      container.className = "hidden";
+      return;
+    }
+
+    if (!st.authenticated) {
+      container.className = "connect-banner";
+      var msg = document.createElement("span");
+      msg.textContent = "Pair Spotify Connect on the System page for Autoplay, live queue, and track scrubbing.";
+      var link = document.createElement("a");
+      link.href = "/system";
+      link.className = "btn btn-sm btn-primary";
+      link.textContent = "Pair in System";
+      container.appendChild(msg);
+      container.appendChild(link);
+      return;
+    }
+
+    if (!st.track) {
+      container.className = "hidden";
+      return;
+    }
+
+    container.className = "now-playing-bar";
+    var tr = st.track;
+    var curQueueEntry = state.connect.queue && state.connect.queue.track;
+    var isAutoplayCurrent = !!(curQueueEntry && curQueueEntry.uri === tr.uri && curQueueEntry.provider === "autoplay");
+
+    // Top row: artwork + track metadata + speaker transfer
+    var header = document.createElement("div");
+    header.className = "np-header";
+    header.appendChild(createArtElement(tr.album_cover_url, "np-art"));
+
+    var meta = document.createElement("div");
+    meta.className = "np-meta";
+
+    var titleRow = document.createElement("div");
+    titleRow.className = "np-title-row";
+
+    var titleEl = document.createElement("div");
+    titleEl.className = "np-title";
+    titleEl.textContent = tr.name || tr.uri;
+    titleRow.appendChild(titleEl);
+
+    if (isAutoplayCurrent) {
+      var apBadge = document.createElement("span");
+      apBadge.className = "pill autoplay";
+      apBadge.textContent = "Autoplay";
+      titleRow.appendChild(apBadge);
+    }
+    meta.appendChild(titleRow);
+
+    var artistText = Array.isArray(tr.artist_names) ? tr.artist_names.join(", ") : "";
+    var subText = artistText;
+    if (tr.album_name) {
+      subText = subText ? (subText + " \u00b7 " + tr.album_name) : tr.album_name;
+    }
+    if (subText) {
+      var subEl = document.createElement("div");
+      subEl.className = "np-subtitle";
+      subEl.textContent = subText;
+      meta.appendChild(subEl);
+    }
+
+    var badgesRow = document.createElement("div");
+    badgesRow.className = "np-badges";
+
+    if (st.context_name) {
+      var ctxPill = document.createElement("span");
+      ctxPill.className = "pill muted";
+      ctxPill.textContent = st.context_name;
+      badgesRow.appendChild(ctxPill);
+    }
+
+    var targetPill = document.createElement("span");
+    targetPill.className = "pill " + (st.target_speaker_id ? "playing" : "muted");
+    targetPill.textContent = st.target_speaker_id
+      ? ("Sonos: " + getGroupNameByCoordId(st.target_speaker_id))
+      : "Not tuned to Sonos";
+    badgesRow.appendChild(targetPill);
+
+    if (state.selectedSpeakerId && state.selectedSpeakerId !== st.target_speaker_id) {
+      var moveBtn = document.createElement("button");
+      moveBtn.type = "button";
+      moveBtn.className = "btn-sm btn-primary";
+      moveBtn.textContent = "Play on " + getGroupNameByCoordId(state.selectedSpeakerId);
+      moveBtn.addEventListener("click", function () {
+        moveBtn.disabled = true;
+        triggerConnectTransfer(state.selectedSpeakerId).finally(function () {
+          moveBtn.disabled = false;
+        });
+      });
+      badgesRow.appendChild(moveBtn);
+    }
+
+    meta.appendChild(badgesRow);
+    header.appendChild(meta);
+    container.appendChild(header);
+
+    // Progress + Seek slider
+    var durMs = tr.duration_ms > 0 ? tr.duration_ms : 0;
+    var posMs = getConnectDisplayPositionMs(st);
+
+    var progressRow = document.createElement("div");
+    progressRow.className = "np-progress-row";
+
+    var elapsedEl = document.createElement("span");
+    elapsedEl.className = "np-time";
+    elapsedEl.textContent = formatDuration(posMs) || "0:00";
+
+    var slider = document.createElement("input");
+    slider.type = "range";
+    slider.className = "np-seek-slider";
+    slider.min = "0";
+    slider.max = String(durMs > 0 ? durMs : 100);
+    slider.value = String(durMs > 0 ? posMs : 0);
+    slider.disabled = durMs <= 0;
+    slider.setAttribute("aria-label", "Seek Spotify track position");
+
+    slider.addEventListener("input", function () {
+      state.connect.seeking = true;
+      state.connect.seekPreviewMs = Number(slider.value) || 0;
+      elapsedEl.textContent = formatDuration(state.connect.seekPreviewMs) || "0:00";
+    });
+    slider.addEventListener("change", function () {
+      var targetMs = Number(slider.value) || 0;
+      state.connect.seeking = false;
+      triggerConnectSeek(targetMs);
+    });
+
+    var totalEl = document.createElement("span");
+    totalEl.className = "np-time";
+    totalEl.textContent = formatDuration(durMs) || "0:00";
+
+    progressRow.appendChild(elapsedEl);
+    progressRow.appendChild(slider);
+    progressRow.appendChild(totalEl);
+    container.appendChild(progressRow);
+    npProgressRefs = { slider: slider, elapsed: elapsedEl };
+
+    // Controls row
+    var controlsRow = document.createElement("div");
+    controlsRow.className = "np-controls";
+
+    var mainControls = document.createElement("div");
+    mainControls.className = "np-transport";
+
+    var shuffleBtn = createIconButton({
+      icon: "shuffle",
+      className: "btn-sm" + (st.shuffle_context ? " btn-toggle-active" : ""),
+      label: st.shuffle_context ? "Shuffle on" : "Shuffle off",
+      title: st.shuffle_context ? "Turn shuffle off" : "Turn shuffle on",
+      pressed: !!st.shuffle_context
+    });
+    shuffleBtn.addEventListener("click", function () {
+      triggerConnectMode({ shuffle: !st.shuffle_context });
+    });
+
+    var prevBtn = createIconButton({
+      icon: "previous",
+      className: "btn-sm",
+      label: "Previous track",
+      title: "Previous"
+    });
+    prevBtn.addEventListener("click", function () {
+      triggerConnectControl("previous");
+    });
+
+    var isPlaying = !st.paused && !st.stopped;
+    var playPauseBtn = createIconButton({
+      icon: isPlaying ? "pause" : "play",
+      className: "btn-primary",
+      label: isPlaying ? "Pause Spotify" : "Resume Spotify",
+      title: isPlaying ? "Pause" : "Play"
+    });
+    playPauseBtn.addEventListener("click", function () {
+      triggerConnectControl(isPlaying ? "pause" : "play");
+    });
+
+    var nextBtn = createIconButton({
+      icon: "next",
+      className: "btn-sm",
+      label: "Next track",
+      title: "Next"
+    });
+    nextBtn.addEventListener("click", function () {
+      triggerConnectControl("next");
+    });
+
+    var repMode = connectRepeatState(st);
+    var repActive = repMode !== "off";
+    var repTitle = repMode === "context"
+      ? "Repeat All (click for Repeat Track)"
+      : (repMode === "track" ? "Repeat Track (click for Autoplay)" : "Autoplay active after finish (click for Repeat All)");
+    var repeatBtn = createIconButton({
+      icon: repMode === "track" ? "repeat-one" : "repeat",
+      className: "btn-sm" + (repActive ? " btn-toggle-active" : ""),
+      label: repMode === "context" ? "Repeat All" : (repMode === "track" ? "Repeat Track" : "Repeat Off (Autoplay)"),
+      title: repTitle,
+      pressed: repActive
+    });
+    repeatBtn.addEventListener("click", function () {
+      if (repMode === "off") {
+        triggerConnectMode({ repeat_context: true, repeat_track: false });
+      } else if (repMode === "context") {
+        triggerConnectMode({ repeat_context: false, repeat_track: true });
+      } else {
+        triggerConnectMode({ repeat_context: false, repeat_track: false });
+      }
+    });
+
+    mainControls.appendChild(shuffleBtn);
+    mainControls.appendChild(prevBtn);
+    mainControls.appendChild(playPauseBtn);
+    mainControls.appendChild(nextBtn);
+    mainControls.appendChild(repeatBtn);
+    controlsRow.appendChild(mainControls);
+
+    var sideControls = document.createElement("div");
+    sideControls.className = "np-side-controls";
+
+    if (state.spotify.status && state.spotify.status.connected && tr.uri) {
+      var isSaved = !!state.spotify.savedMap[tr.uri];
+      var likeBtn = createIconButton({
+        icon: isSaved ? "library-saved" : "library-add",
+        className: "btn-sm" + (isSaved ? " btn-saved" : ""),
+        label: isSaved ? "Remove current track from Liked Songs" : "Save current track to Liked Songs",
+        title: isSaved ? "Saved in Liked Songs (click to remove)" : "Save to Liked Songs",
+        pressed: isSaved
+      });
+      likeBtn.addEventListener("click", function () {
+        var lbl = tr.name ? "\"" + tr.name + "\"" : "track";
+        if (state.spotify.savedMap[tr.uri]) {
+          removeSpotifyFromLibrary([tr.uri], likeBtn, lbl);
+        } else {
+          saveSpotifyToLibrary([tr.uri], likeBtn, lbl);
+        }
+      });
+      sideControls.appendChild(likeBtn);
+    }
+
+    var queueBtn = document.createElement("button");
+    queueBtn.type = "button";
+    queueBtn.className = "btn-sm btn-with-icon" + (state.connect.queueOpen ? " btn-toggle-active" : "");
+    queueBtn.setAttribute("aria-expanded", state.connect.queueOpen ? "true" : "false");
+    queueBtn.appendChild(createIcon("queue-list"));
+    queueBtn.appendChild(document.createTextNode("Up Next"));
+    queueBtn.addEventListener("click", function () {
+      state.connect.queueOpen = !state.connect.queueOpen;
+      if (state.connect.queueOpen) {
+        loadConnectQueue();
+      } else {
+        renderNowPlaying();
+      }
+    });
+    sideControls.appendChild(queueBtn);
+    controlsRow.appendChild(sideControls);
+    container.appendChild(controlsRow);
+
+    if (state.connect.queueOpen) {
+      var queuePanel = document.createElement("div");
+      queuePanel.className = "np-queue-panel";
+
+      if (state.connect.loadingQueue && !state.connect.queue) {
+        var qpLoad = document.createElement("div");
+        qpLoad.className = "np-queue-empty";
+        qpLoad.textContent = "Loading Spotify queue\u2026";
+        queuePanel.appendChild(qpLoad);
+      } else {
+        var nextTracks = (state.connect.queue && Array.isArray(state.connect.queue.next_tracks))
+          ? state.connect.queue.next_tracks
+          : [];
+        var userQueue = nextTracks.filter(function (e) { return e.provider === "queue"; });
+        var ctxQueue = nextTracks.filter(function (e) { return e.provider === "context"; });
+        var autoQueue = nextTracks.filter(function (e) { return e.provider === "autoplay"; });
+
+        if (userQueue.length === 0 && ctxQueue.length === 0 && autoQueue.length === 0) {
+          var qpEmpty = document.createElement("div");
+          qpEmpty.className = "np-queue-empty";
+          qpEmpty.textContent = st.repeat_track
+            ? "Repeat Track is active."
+            : "Queue is resolving \u2014 Spotify Autoplay will continue when this track ends.";
+          queuePanel.appendChild(qpEmpty);
+        } else {
+          appendQueueSection(queuePanel, "Next in Queue", userQueue, false);
+          appendQueueSection(queuePanel, "Up Next", ctxQueue, false);
+          appendQueueSection(queuePanel, "Autoplay", autoQueue, true);
+        }
+      }
+      container.appendChild(queuePanel);
+    }
+  }
+
   // Initial load & gentle background refresh
   handleSpotifyQueryNotifications();
   refreshHealth();
   loadState(false);
   loadStations(false);
   loadSpotifyStatus();
+  loadConnectStatus();
+
+  setInterval(function () {
+    tickNowPlayingProgress();
+  }, 1000);
+
+  setInterval(function () {
+    if (document.hidden || state.connect.seeking) {
+      return;
+    }
+    loadConnectStatus();
+  }, 3000);
 
   setInterval(function () {
     if (document.hidden || state.editingGroupCoordId || state.loadingState) {

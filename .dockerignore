@@ -5,3 +5,8 @@ bin
 README.md
 Makefile
 *.md
+.env
+.spotify-token.json
+.spotify-recent.json
+.local-data
+.librespot

@@ -8,15 +8,16 @@ Guidance for coding agents and contributors working in `/home/waust/repos/homeau
 - **CI/CD & Distribution:** Pushing to `main` runs `go vet` + `go test -race` and publishes multi-arch (`linux/arm64`, `linux/amd64`) Docker images to `ghcr.io/waustinlynn/homeautomation:latest`.
 - **Zero External Go Dependencies:** `go.mod` must remain pure Go `1.25` stdlib unless explicitly agreed otherwise. `Dockerfile` copies only `go.mod` (no `go.sum`) and builds a static binary (`CGO_ENABLED=0`).
 - **Hardened Container Runtime:**
-  - Base image: `gcr.io/distroless/static-debian12` (runs as UID `0`, no shell or package manager).
+  - Base image: `ghcr.io/devgianlu/go-librespot:v0.10.8` (Alpine-based multi-arch image bundling `/usr/bin/go-librespot` plus `lame` and `ca-certificates`).
   - `deploy/docker-compose.yml` enforces `read_only: true`, `network_mode: host`, `cap_drop: ALL`, `cap_add: NET_BIND_SERVICE` (for port `80`), and `no-new-privileges:true`.
-  - Any writable runtime state (such as `SPOTIFY_TOKEN_FILE=/data/spotify-token.json`) **must** live under `/data`, mounted from `./data:/data` (`/opt/homeautomation/data`).
+  - Any writable runtime state (such as `SPOTIFY_TOKEN_FILE=/data/spotify-token.json` and Spotify Connect state/FIFO under `/data/librespot`) **must** live under `/data`, mounted from `./data:/data` (`/opt/homeautomation/data`).
 - **Vanilla Embedded Frontend:** `internal/server/web/*` is embedded via `//go:embed web/*` in `internal/server/server.go` (no Node/bundler build step). Always render dynamic strings (speaker names, station titles, Spotify tracks/playlists, error messages) with `textContent` / DOM APIs—never `innerHTML`—to prevent XSS from UPnP or API metadata.
 
 ## 2. Repository Layout
 
-- `cmd/server/main.go` — Entrypoint, env parsing, `sonos.NewManager` + `spotify.NewClient` wiring, graceful `SIGINT`/`SIGTERM` shutdown.
-- `internal/server/` — HTTP mux, `SonosService` and `SpotifyService` interfaces, JSON/status error mapping (`sonos.go`, `spotify.go`, `server.go`), and embedded UI (`web/index.html`, `web/style.css`, `web/app.js`).
+- `cmd/server/main.go` — Entrypoint, env parsing, `sonos.NewManager` + `spotify.NewClient` + `connect.NewManager` wiring, graceful `SIGINT`/`SIGTERM` shutdown.
+- `internal/connect/` — Zero-dep supervisor for `go-librespot` + `lame` MP3 stream hub (`stream.go`, `client.go`, `manager.go`, `types.go`).
+- `internal/server/` — HTTP mux, `SonosService`, `SpotifyService`, and `ConnectService` interfaces, JSON/status error mapping (`sonos.go`, `spotify.go`, `connect.go`, `server.go`), and embedded UI (`web/index.html`, `web/system.html`, `web/style.css`, `web/app.js`, `web/system.js`).
 - `internal/sonos/` — Zero-dep local Sonos client: SSDP multicast discovery (`ssdp.go`), UPnP/SOAP transport (`soap.go`), DIDL-Lite XML parsing (`didl.go`), speaker/group/station manager (`manager.go`), and Sonos Spotify UPnP playback (`spotify.go`).
 - `internal/spotify/` — Zero-dep Spotify OAuth (Authorization Code + PKCE fallback) and Web API client (`client.go`, `types.go`).
 - `deploy/` — `docker-compose.yml`, `install-pi.sh`, and `systemd/homeautomation-update.{service,timer}` (60s auto-updater).
@@ -26,18 +27,21 @@ Guidance for coding agents and contributors working in `/home/waust/repos/homeau
 
 - **Core & UI:**
   - `GET /{$}` — Rendered `index.html` dashboard
-  - `GET /static/style.css`, `GET /static/app.js` — Embedded static assets (`Cache-Control: no-cache`)
+  - `GET /system` — Rendered `system.html` Spotify & Connect settings page
+  - `GET /static/style.css`, `GET /static/app.js`, `GET /static/system.js` — Embedded static assets (`Cache-Control: no-cache`)
   - `GET /healthz` — JSON health/version/uptime
+  - `GET /stream/spotify.mp3`, `HEAD /stream/spotify.mp3` — Live 320kbps CBR MP3 audio stream for Sonos playback
 - **Sonos (`/api/sonos/*`):**
   - `GET /api/sonos/state`
   - `GET /api/sonos/stations`
   - `POST /api/sonos/play-station`
   - `POST /api/sonos/playback`
+  - `POST /api/sonos/play-mode`
   - `POST /api/sonos/volume`
   - `POST /api/sonos/groups/join`
   - `POST /api/sonos/groups/ungroup`
   - `POST /api/sonos/groups/set`
-- **Spotify (`/api/spotify/*`):**
+- **Spotify & Connect (`/api/spotify/*`):**
   - `GET /api/spotify/status`
   - `GET /api/spotify/auth-url`
   - `GET /api/spotify/callback` (302 redirects to `/?spotify=connected` or `/?spotify_error=...`)
@@ -46,6 +50,16 @@ Guidance for coding agents and contributors working in `/home/waust/repos/homeau
   - `GET /api/spotify/playlists`
   - `GET /api/spotify/search`
   - `POST /api/spotify/play`
+  - `POST /api/spotify/play-liked`
+  - `GET /api/spotify/connect/status`
+  - `GET /api/spotify/connect/queue`
+  - `POST /api/spotify/connect/pair`
+  - `POST /api/spotify/connect/cancel-pair`
+  - `POST /api/spotify/connect/disconnect`
+  - `POST /api/spotify/connect/control`
+  - `POST /api/spotify/connect/seek`
+  - `POST /api/spotify/connect/mode`
+  - `POST /api/spotify/connect/transfer`
 
 ## 4. Build, Test & Local Development Commands
 
@@ -61,6 +75,9 @@ make build-arm64
 
 # Run locally (auto-loads .env if present, defaults to PORT=8081)
 make run
+
+# Run locally in Docker with bundled go-librespot + lame (Spotify Connect & Autoplay)
+make run-connect
 ```
 
 **Local `.env` Gotcha:** `make run` auto-loads `.env` (if present) and defaults to `PORT=8081`, while `cmd/server/main.go` itself does not auto-load `.env`. Keep `.env` in plain `KEY=VALUE` format (no `export` prefix and no unnecessary quotes) so both Docker Compose `env_file` and `make run` parse it cleanly.
@@ -79,6 +96,11 @@ make run
 | `SPOTIFY_REDIRECT_URI` | `http://127.0.0.1:<PORT>/api/spotify/callback` | OAuth callback URL (override on Pi when `PORT=80`) |
 | `SPOTIFY_REFRESH_TOKEN` | _(empty)_ | Optional pre-seeded refresh token fallback when no token file exists |
 | `SPOTIFY_TOKEN_FILE` | `.spotify-token.json` (`/data/spotify-token.json` in Pi compose) | Persistent OAuth token storage path (`0600`) |
+| `SPOTIFY_CONNECT_ENABLED` | _(auto)_ | Enable/disable built-in `go-librespot` + MP3 stream bridge (`auto` enables when `go-librespot` and `lame` are in `PATH`) |
+| `SPOTIFY_CONNECT_DEVICE_NAME` | `Home Automation` | Device name advertised via Spotify Connect / Zeroconf |
+| `SPOTIFY_CONNECT_DATA_DIR` | `<token_dir>/librespot` (`.librespot` locally) | Writable directory for `go-librespot` `config.yml`, `credentials.json`, `state.json`, and `audio.fifo` |
+| `SPOTIFY_CONNECT_API_PORT` | `3678` | Local loopback port for `go-librespot` REST API |
+| `SPOTIFY_STREAM_URL` | _(auto)_ | Optional explicit HTTP URL override for Sonos stream playback (`/stream/spotify.mp3`) |
 
 ## 6. Operational & Integration Gotchas
 
