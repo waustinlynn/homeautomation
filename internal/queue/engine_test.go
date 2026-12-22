@@ -150,6 +150,21 @@ func (a *fakePlatformAdapter) ClearQueue(_ context.Context, targetID string) err
 	return nil
 }
 
+func (a *fakePlatformAdapter) ClearQueueExcept(_ context.Context, targetID string, keepPos int) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, "ClearQueueExcept")
+	t := a.ensureTargetLocked(targetID)
+	if keepPos >= 1 && keepPos <= len(t.tracks) {
+		t.tracks = []Track{t.tracks[keepPos-1]}
+		t.currentPos = 1
+	} else {
+		t.tracks = nil
+		t.currentPos = 0
+	}
+	return nil
+}
+
 func (a *fakePlatformAdapter) SeekTime(_ context.Context, targetID string, positionMs int64) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -467,12 +482,107 @@ func TestEngine_ShuffleUnshufflePlayNextMoveRemoveJumpPreviousRepeatAndClear(t *
 		t.Fatalf("expected platform repeatOne=true")
 	}
 
-	// Clear resets everything.
+	// Clear while playing preserves S3 and clears remaining queue + history without stopping playback.
+	clearsBefore := adapter.countCalls("ClearQueue")
 	if err := eng.Clear(ctx, "coord1"); err != nil {
-		t.Fatalf("Clear failed: %v", err)
+		t.Fatalf("Clear while playing failed: %v", err)
+	}
+	if !eng.IsManaged("coord1") {
+		t.Fatalf("expected target to remain managed while S3 is still playing after Clear")
+	}
+	snap, _ = eng.Snapshot("coord1")
+	if snap.Current == nil || snap.Current.URI != "spotify:track:S3" || len(snap.UpNext) != 0 || len(snap.History) != 0 {
+		t.Fatalf("expected only S3 remaining after Clear while playing, got %+v", snap)
+	}
+	if got := adapter.windowURIs("coord1"); !slices.Equal(got, []string{"spotify:track:S3"}) || adapter.currentPos("coord1") != 1 {
+		t.Fatalf("expected platform window [S3] at pos 1, got %v pos=%d", got, adapter.currentPos("coord1"))
+	}
+	if adapter.countCalls("ClearQueue") != clearsBefore {
+		t.Fatalf("expected ClearQueue not to be called while S3 is playing")
+	}
+
+	// Stopping playback then clearing empties and unmanages everything.
+	adapter.mu.Lock()
+	adapter.targets["coord1"].playbackState = "STOPPED"
+	adapter.mu.Unlock()
+	if err := eng.Clear(ctx, "coord1"); err != nil {
+		t.Fatalf("Clear while stopped failed: %v", err)
 	}
 	if eng.IsManaged("coord1") {
-		t.Fatalf("expected target to be unmanaged after Clear")
+		t.Fatalf("expected target to be unmanaged after Clear while stopped")
+	}
+	if adapter.countCalls("ClearQueue") != clearsBefore+1 {
+		t.Fatalf("expected ClearQueue called when stopped")
+	}
+}
+
+func TestEngine_ClearPreservesPlayingAndPausedTrack(t *testing.T) {
+	adapter := newFakeAdapter()
+	eng := NewEngine(Config{
+		Adapter:       adapter,
+		DebounceDelay: -1,
+		PollInterval:  -1,
+		Lookback:      1,
+		Lookahead:     3,
+	})
+	defer eng.Close()
+
+	ctx := context.Background()
+	if err := eng.PlayTracks(ctx, "coord1", makeTracks("C", 5), false); err != nil {
+		t.Fatalf("PlayTracks failed: %v", err)
+	}
+	// Advance to C2 so platform window has lookback C1 + playing C2 + lookahead C3..C5.
+	adapter.mu.Lock()
+	adapter.targets["coord1"].currentPos = 2
+	adapter.mu.Unlock()
+	eng.IngestObservation("coord1", PlaybackObservation{
+		Active:        true,
+		PlaybackState: "PLAYING",
+		TrackURI:      "spotify:track:C2",
+		QueuePosition: 2,
+	})
+
+	// Clear while playing keeps C2 playing and allows subsequent Enqueue without interrupting playback.
+	loadsBefore := adapter.countCalls("LoadAndPlay")
+	if err := eng.Clear(ctx, "coord1"); err != nil {
+		t.Fatalf("Clear while playing failed: %v", err)
+	}
+	snap, _ := eng.Snapshot("coord1")
+	if !snap.Managed || snap.Current == nil || snap.Current.URI != "spotify:track:C2" || len(snap.UpNext) != 0 || len(snap.History) != 0 {
+		t.Fatalf("unexpected snapshot after Clear while playing: %+v", snap)
+	}
+	if err := eng.Enqueue(ctx, "coord1", []Track{{URI: "spotify:track:NEW", Title: "New Track"}}, false); err != nil {
+		t.Fatalf("Enqueue after Clear failed: %v", err)
+	}
+	if adapter.countCalls("LoadAndPlay") != loadsBefore {
+		t.Fatalf("expected Enqueue after Clear not to call LoadAndPlay")
+	}
+	if got := adapter.windowURIs("coord1"); !slices.Equal(got, []string{"spotify:track:C2", "spotify:track:NEW"}) {
+		t.Fatalf("expected platform window [C2, NEW], got %v", got)
+	}
+
+	// If platform already advanced to upNext[0] (NEW) before Clear ran, reconcile Current to NEW.
+	adapter.mu.Lock()
+	adapter.targets["coord1"].currentPos = 2
+	adapter.targets["coord1"].playbackState = "PAUSED_PLAYBACK"
+	adapter.mu.Unlock()
+	if err := eng.Clear(ctx, "coord1"); err != nil {
+		t.Fatalf("Clear while paused after track advance failed: %v", err)
+	}
+	snap, _ = eng.Snapshot("coord1")
+	if !snap.Managed || snap.Current == nil || snap.Current.URI != "spotify:track:NEW" || len(snap.UpNext) != 0 {
+		t.Fatalf("expected NEW preserved when paused, got %+v", snap)
+	}
+
+	// Idle queued tracks (current == nil) clear completely and unmanage.
+	if err := eng.AdoptAndEnqueue(ctx, "coord2", nil, nil, makeTracks("I", 2), false); err != nil {
+		t.Fatalf("AdoptAndEnqueue idle failed: %v", err)
+	}
+	if err := eng.Clear(ctx, "coord2"); err != nil {
+		t.Fatalf("Clear idle queue failed: %v", err)
+	}
+	if eng.IsManaged("coord2") {
+		t.Fatalf("expected idle queue to unmanage on Clear")
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -212,7 +213,40 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 		sp.actions = append(sp.actions, "RemoveAllTracksFromQueue")
 		sp.queue = nil
 		sp.queueItems = nil
+		if strings.HasPrefix(sp.currentURI, "x-rincon-queue:") {
+			sp.playState = "STOPPED"
+			sp.posTrack = 0
+		}
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "RemoveAllTracksFromQueue", "")
+
+	case strings.Contains(soapAction, "#RemoveTrackRangeFromQueue"):
+		var env struct {
+			Body struct {
+				Req struct {
+					StartingIndex  int `xml:"StartingIndex"`
+					NumberOfTracks int `xml:"NumberOfTracks"`
+				} `xml:"RemoveTrackRangeFromQueue"`
+			} `xml:"Body"`
+		}
+		_ = xml.Unmarshal(body, &env)
+		start := env.Body.Req.StartingIndex
+		count := env.Body.Req.NumberOfTracks
+		sp.actions = append(sp.actions, fmt.Sprintf("RemoveTrackRangeFromQueue:%d:%d", start, count))
+		if start >= 1 && count > 0 && start <= len(sp.queueItems) {
+			end := min(start-1+count, len(sp.queueItems))
+			kept := append(slices.Clone(sp.queueItems[:start-1]), sp.queueItems[end:]...)
+			for i := range kept {
+				kept[i].id = fmt.Sprintf("Q:0/%d", i+1)
+			}
+			sp.queueItems = kept
+			if sp.posTrack >= start && sp.posTrack <= end {
+				sp.playState = "STOPPED"
+				sp.posTrack = 0
+			} else if sp.posTrack > end {
+				sp.posTrack -= end - (start - 1)
+			}
+		}
+		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "RemoveTrackRangeFromQueue", "<NewUpdateID>1</NewUpdateID>")
 
 	case strings.Contains(soapAction, "#RemoveTrackFromQueue"):
 		var env struct {
@@ -299,11 +333,23 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 		}
 		_ = xml.Unmarshal(body, &env)
 		sp.actions = append(sp.actions, "Seek:"+env.Body.Req.Unit+":"+env.Body.Req.Target)
+		if env.Body.Req.Unit == "TRACK_NR" {
+			if trk, convErr := strconv.Atoi(strings.TrimSpace(env.Body.Req.Target)); convErr == nil {
+				sp.posTrack = trk
+				if trk >= 1 && trk <= len(sp.queueItems) {
+					sp.posTrackURI = sp.queueItems[trk-1].uri
+				}
+			}
+		}
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Seek", "")
 
 	case strings.Contains(soapAction, "#Play"):
 		sp.actions = append(sp.actions, "Play")
 		sp.playState = "PLAYING"
+		if sp.posTrack == 0 && len(sp.queueItems) > 0 && strings.HasPrefix(sp.currentURI, "x-rincon-queue:") {
+			sp.posTrack = 1
+			sp.posTrackURI = sp.queueItems[0].uri
+		}
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "Play", "")
 
 	case strings.Contains(soapAction, "#Pause"):
@@ -803,9 +849,36 @@ func TestManager_CurrentTrackSeekAndQueueOperations(t *testing.T) {
 		t.Fatalf("RemoveQueueTrack failed: %v", err)
 	}
 
-	// ClearQueue removes all tracks.
+	// Seed 3 tracks with track 2 playing; ClearQueue removes tracks 3 and 1 while preserving track 2.
+	lan.mu.Lock()
+	living.queueItems = []fakeBrowseItem{
+		{id: "Q:0/1", title: "Track One", uri: "x-sonos-spotify:spotify%3atrack%3aTR1?sid=12&flags=8232&sn=2"},
+		{id: "Q:0/2", title: "Track Two", uri: "x-sonos-spotify:spotify%3atrack%3aTR2?sid=12&flags=8232&sn=2"},
+		{id: "Q:0/3", title: "Track Three", uri: "x-sonos-spotify:spotify%3atrack%3aTR3?sid=12&flags=8232&sn=2"},
+	}
+	living.posTrack = 2
+	living.playState = "PLAYING"
+	lan.mu.Unlock()
+
 	if err := mgr.ClearQueue(ctx, "RINCON_KITCHEN01400"); err != nil {
-		t.Fatalf("ClearQueue failed: %v", err)
+		t.Fatalf("ClearQueue while playing failed: %v", err)
+	}
+	lan.mu.Lock()
+	keptItems := slices.Clone(living.queueItems)
+	playStateAfterClear := living.playState
+	posTrackAfterClear := living.posTrack
+	lan.mu.Unlock()
+	if playStateAfterClear != "PLAYING" || posTrackAfterClear != 1 || len(keptItems) != 1 || keptItems[0].title != "Track Two" {
+		t.Fatalf("expected only Track Two playing at pos 1 after ClearQueue, got state=%q pos=%d items=%+v",
+			playStateAfterClear, posTrackAfterClear, keptItems)
+	}
+
+	// ClearQueue removes all tracks once stopped.
+	if err := mgr.ControlPlayback(ctx, "RINCON_KITCHEN01400", "stop"); err != nil {
+		t.Fatalf("ControlPlayback stop failed: %v", err)
+	}
+	if err := mgr.ClearQueue(ctx, "RINCON_KITCHEN01400"); err != nil {
+		t.Fatalf("ClearQueue while stopped failed: %v", err)
 	}
 
 	lan.mu.Lock()
@@ -821,6 +894,9 @@ func TestManager_CurrentTrackSeekAndQueueOperations(t *testing.T) {
 		"Seek:TRACK_NR:1",
 		"Play",
 		"RemoveTrackFromQueue:Q:0/1",
+		"RemoveTrackRangeFromQueue:3:1",
+		"RemoveTrackRangeFromQueue:1:1",
+		"Stop",
 		"RemoveAllTracksFromQueue",
 	}
 	if !slices.Equal(livingActions, wantActions) {
@@ -969,11 +1045,28 @@ func TestManager_ManagedQueueLifecycle(t *testing.T) {
 	if q.Items[0].SpotifyURI != "spotify:track:A2" {
 		t.Fatalf("expected A2 restored on previous, got %+v", q.Items[0])
 	}
+	// ClearQueue while A2 is playing keeps A2 playing and removes everything else.
 	if err := mgr.ClearQueue(ctx, "RINCON_LIVING01400"); err != nil {
-		t.Fatalf("ClearQueue failed: %v", err)
+		t.Fatalf("ClearQueue while playing failed: %v", err)
+	}
+	q, _ = mgr.GetQueue(ctx, "RINCON_LIVING01400")
+	lan.mu.Lock()
+	playState := living.playState
+	sonosQueueLen := len(living.queueItems)
+	lan.mu.Unlock()
+	if !q.Managed || q.Total != 1 || len(q.Items) != 1 || q.Items[0].SpotifyURI != "spotify:track:A2" || len(q.History) != 0 || playState != "PLAYING" || sonosQueueLen != 1 {
+		t.Fatalf("expected A2 kept playing after ClearQueue, got q=%+v state=%q sonosLen=%d", q, playState, sonosQueueLen)
+	}
+
+	// Stopping playback then clearing empties and unmanages the queue.
+	if err := mgr.ControlPlayback(ctx, "RINCON_LIVING01400", "stop"); err != nil {
+		t.Fatalf("ControlPlayback stop failed: %v", err)
+	}
+	if err := mgr.ClearQueue(ctx, "RINCON_LIVING01400"); err != nil {
+		t.Fatalf("ClearQueue while stopped failed: %v", err)
 	}
 	q, _ = mgr.GetQueue(ctx, "RINCON_LIVING01400")
 	if q.Managed || q.Total != 0 {
-		t.Fatalf("expected unmanaged empty queue after ClearQueue, got %+v", q)
+		t.Fatalf("expected unmanaged empty queue after ClearQueue while stopped, got %+v", q)
 	}
 }

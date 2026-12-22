@@ -816,7 +816,44 @@ func (m *Manager) MoveQueueTrack(ctx context.Context, speakerID string, fromPos,
 	return m.queues.Move(ctx, coord.ID, fromPos, toPos)
 }
 
-// ClearQueue removes all tracks from speakerID's coordinator queue.
+func isPreservedPlaybackState(state string) bool {
+	switch strings.ToUpper(strings.TrimSpace(state)) {
+	case "PLAYING", "PAUSED_PLAYBACK", "TRANSITIONING":
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *Manager) clearSonosQueueExcept(ctx context.Context, addr string, keepPos int) error {
+	if keepPos < 1 {
+		return fmt.Errorf("%w: keepPos must be >= 1", ErrInvalidArgument)
+	}
+	_, returned, total, err := browseContentDirectory(ctx, m.client, addr, "Q:0", 0, 1)
+	if err != nil {
+		return err
+	}
+	if total < returned {
+		total = returned
+	}
+	if total <= 0 || keepPos > total {
+		return nil
+	}
+	// Remove tracks after keepPos first so indices <= keepPos do not shift.
+	if total > keepPos {
+		if err := removeTrackRangeFromQueue(ctx, m.client, addr, keepPos+1, total-keepPos); err != nil {
+			return err
+		}
+	}
+	if keepPos > 1 {
+		if err := removeTrackRangeFromQueue(ctx, m.client, addr, 1, keepPos-1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ClearQueue removes tracks from speakerID's coordinator queue while preserving the currently playing track when active.
 func (m *Manager) ClearQueue(ctx context.Context, speakerID string) error {
 	if strings.TrimSpace(speakerID) == "" {
 		return fmt.Errorf("%w: speaker_id is required", ErrInvalidArgument)
@@ -834,6 +871,25 @@ func (m *Manager) ClearQueue(ctx context.Context, speakerID string) error {
 		return m.queues.Clear(ctx, coord.ID)
 	}
 	addr := coord.Addr()
+	pbState, err := getTransportInfo(ctx, m.client, addr)
+	if err != nil {
+		return err
+	}
+	currentURI, _, err := getMediaInfo(ctx, m.client, addr)
+	if err != nil {
+		return err
+	}
+	queueActive := strings.HasPrefix(strings.ToLower(strings.TrimSpace(currentURI)), "x-rincon-queue:")
+	if queueActive && isPreservedPlaybackState(pbState) {
+		pos, err := getPositionInfo(ctx, m.client, addr)
+		if err != nil {
+			return err
+		}
+		if pos.Track >= 1 {
+			return m.clearSonosQueueExcept(ctx, addr, pos.Track)
+		}
+	}
+
 	if err := removeAllTracksFromQueue(ctx, m.client, addr); err != nil {
 		return err
 	}

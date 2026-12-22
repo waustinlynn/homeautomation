@@ -82,5 +82,6 @@ type PlatformAdapter interface {
 	RemoveTrack(ctx context.Context, targetID string, pos int) error
 	AppendTrack(ctx context.Context, targetID string, track Track) error
 	ClearQueue(ctx context.Context, targetID string) error
+	ClearQueueExcept(ctx context.Context, targetID string, keepPos int) error
 	SeekTime(ctx context.Context, targetID string, positionMs int64) error
 }

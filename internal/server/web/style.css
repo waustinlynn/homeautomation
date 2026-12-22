@@ -1547,6 +1547,12 @@ dd {
   gap: 0.75rem;
 }
 
+.np-main {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
 .np-header {
   display: flex;
   align-items: center;
@@ -1656,8 +1662,18 @@ dd {
   padding-top: 0.75rem;
   display: grid;
   gap: 0.55rem;
+  min-width: 0;
+}
+
+.np-queue-scroll {
+  display: grid;
+  gap: 0.55rem;
+  align-content: start;
   max-height: 320px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  min-width: 0;
 }
 
 .np-queue-header {
@@ -1691,6 +1707,7 @@ dd {
 .np-queue-group {
   display: grid;
   gap: 0.35rem;
+  min-width: 0;
 }
 
 .np-queue-row {
@@ -1702,6 +1719,7 @@ dd {
   border-radius: 6px;
   background: var(--surface-alt);
   border: 1px solid var(--border);
+  min-width: 0;
 }
 
 .np-queue-row.is-current {

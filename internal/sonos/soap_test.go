@@ -112,6 +112,9 @@ func TestPlayModeAndSeekSOAP(t *testing.T) {
 		case strings.Contains(action, "#AddURIToQueue"):
 			seen = append(seen, "AddURIToQueue")
 			_, _ = io.WriteString(w, `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:AddURIToQueueResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><NumTracksAdded>7</NumTracksAdded><NewQueueLength>7</NewQueueLength></u:AddURIToQueueResponse></s:Body></s:Envelope>`)
+		case strings.Contains(action, "#RemoveTrackRangeFromQueue"):
+			seen = append(seen, "RemoveTrackRangeFromQueue:"+string(body))
+			_, _ = io.WriteString(w, `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:RemoveTrackRangeFromQueueResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"><NewUpdateID>4</NewUpdateID></u:RemoveTrackRangeFromQueueResponse></s:Body></s:Envelope>`)
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 		}
@@ -135,8 +138,15 @@ func TestPlayModeAndSeekSOAP(t *testing.T) {
 	if err != nil || added != 7 {
 		t.Fatalf("addURIToQueue got added=%d err=%v", added, err)
 	}
-	if len(seen) != 4 || !strings.Contains(seen[1], "<NewPlayMode>SHUFFLE_NOREPEAT</NewPlayMode>") ||
-		!strings.Contains(seen[2], "<Unit>TRACK_NR</Unit><Target>4</Target>") {
+	if err := removeTrackRangeFromQueue(ctx, srv.Client(), addr, 3, 2); err != nil {
+		t.Fatalf("removeTrackRangeFromQueue failed: %v", err)
+	}
+	if err := removeTrackRangeFromQueue(ctx, srv.Client(), addr, 1, 0); err != nil {
+		t.Fatalf("removeTrackRangeFromQueue zero-count failed: %v", err)
+	}
+	if len(seen) != 5 || !strings.Contains(seen[1], "<NewPlayMode>SHUFFLE_NOREPEAT</NewPlayMode>") ||
+		!strings.Contains(seen[2], "<Unit>TRACK_NR</Unit><Target>4</Target>") ||
+		!strings.Contains(seen[4], "<InstanceID>0</InstanceID><UpdateID>0</UpdateID><StartingIndex>3</StartingIndex><NumberOfTracks>2</NumberOfTracks>") {
 		t.Fatalf("unexpected SOAP payloads: %v", seen)
 	}
 }

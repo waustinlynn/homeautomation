@@ -215,6 +215,14 @@ func (a *sonosQueueAdapter) ClearQueue(ctx context.Context, targetID string) err
 	return a.applySonosRepeatOne(ctx, coord.ID, addr, false)
 }
 
+func (a *sonosQueueAdapter) ClearQueueExcept(ctx context.Context, targetID string, keepPos int) error {
+	_, addr, err := a.resolveCoordAddr(ctx, targetID)
+	if err != nil {
+		return err
+	}
+	return a.mgr.clearSonosQueueExcept(ctx, addr, keepPos)
+}
+
 func (a *sonosQueueAdapter) SeekTime(ctx context.Context, targetID string, positionMs int64) error {
 	_, addr, err := a.resolveCoordAddr(ctx, targetID)
 	if err != nil {

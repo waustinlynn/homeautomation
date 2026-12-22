@@ -134,7 +134,13 @@
   }
 
   var npProgressRefs = null;
+  var npRefs = null;
   var toastTimer = null;
+
+  function resetNowPlayingRefs() {
+    npProgressRefs = null;
+    npRefs = null;
+  }
   var spotifyToastTimer = null;
 
   var SVG_NS = "http://www.w3.org/2000/svg";
@@ -3321,22 +3327,79 @@
     npProgressRefs.elapsed.textContent = formatDuration(posMs) || "0:00";
   }
 
+  function buildQueueBodySignature(coordId, queueData, loadingQueue, historyOpen) {
+    if (!queueData) {
+      return coordId + "|null|" + (loadingQueue ? "1" : "0");
+    }
+    var qItems = Array.isArray(queueData.items) ? queueData.items : [];
+    var qHistory = Array.isArray(queueData.history) ? queueData.history : [];
+    var parts = [
+      coordId,
+      queueData.managed ? "1" : "0",
+      String(queueData.current_position || 0),
+      String(queueData.version || 0),
+      String(qItems.length),
+      String(qHistory.length),
+      historyOpen ? "1" : "0"
+    ];
+    for (var i = 0; i < qItems.length; i++) {
+      var item = qItems[i];
+      parts.push([
+        String(item.position || 0),
+        item.title || "",
+        item.artist || "",
+        item.uri || "",
+        String(item.duration_ms || 0)
+      ].join(":"));
+    }
+    if (historyOpen) {
+      for (var j = 0; j < qHistory.length; j++) {
+        var hItem = qHistory[j];
+        parts.push([
+          hItem.title || "",
+          hItem.artist || "",
+          hItem.spotify_uri || hItem.uri || "",
+          String(hItem.duration_ms || 0)
+        ].join(":"));
+      }
+    }
+    return parts.join("|");
+  }
+
   function renderNowPlaying() {
     var container = els.sonosNowPlaying;
     if (!container) return;
     if (state.seeking) return;
 
-    npProgressRefs = null;
-    container.textContent = "";
-
     var group = getNowPlayingGroup();
     var ct = group && group.current_track;
     if (!group) {
+      resetNowPlayingRefs();
+      container.textContent = "";
       container.className = "hidden";
       return;
     }
 
     container.className = "now-playing-bar";
+
+    if (!npRefs || !npRefs.mainEl || npRefs.mainEl.parentNode !== container) {
+      container.textContent = "";
+      var mainEl = document.createElement("div");
+      mainEl.className = "np-main";
+      container.appendChild(mainEl);
+      npRefs = {
+        mainEl: mainEl,
+        queuePanelEl: null,
+        queueHeaderEl: null,
+        queueScrollEl: null,
+        queueHeaderSig: "",
+        queueBodySig: "",
+        queueScrollSpeakerId: ""
+      };
+    }
+
+    npProgressRefs = null;
+    var mainFrag = document.createDocumentFragment();
 
     // Top row: artwork + track metadata + speaker/status badges
     var header = document.createElement("div");
@@ -3381,7 +3444,7 @@
 
     meta.appendChild(badgesRow);
     header.appendChild(meta);
-    container.appendChild(header);
+    mainFrag.appendChild(header);
 
     // Progress + Seek slider when duration is known
     var durMs = (ct && ct.duration_ms > 0) ? ct.duration_ms : 0;
@@ -3421,7 +3484,7 @@
       progressRow.appendChild(elapsedEl);
       progressRow.appendChild(slider);
       progressRow.appendChild(totalEl);
-      container.appendChild(progressRow);
+      mainFrag.appendChild(progressRow);
       npProgressRefs = { slider: slider, elapsed: elapsedEl };
     }
 
@@ -3537,24 +3600,80 @@
     });
     sideControls.appendChild(queueBtn);
     controlsRow.appendChild(sideControls);
-    container.appendChild(controlsRow);
+    mainFrag.appendChild(controlsRow);
 
-    if (state.queueOpen) {
+    npRefs.mainEl.textContent = "";
+    npRefs.mainEl.appendChild(mainFrag);
+
+    if (!state.queueOpen) {
+      if (npRefs.queuePanelEl && npRefs.queuePanelEl.parentNode === container) {
+        container.removeChild(npRefs.queuePanelEl);
+      }
+      npRefs.queuePanelEl = null;
+      npRefs.queueHeaderEl = null;
+      npRefs.queueScrollEl = null;
+      npRefs.queueHeaderSig = "";
+      npRefs.queueBodySig = "";
+      npRefs.queueScrollSpeakerId = "";
+      return;
+    }
+
+    if (!npRefs.queuePanelEl || npRefs.queuePanelEl.parentNode !== container) {
       var queuePanel = document.createElement("div");
       queuePanel.className = "np-queue-panel";
-
-      var qItems = (queueData && Array.isArray(queueData.items)) ? queueData.items : [];
-      var qHistory = (queueData && Array.isArray(queueData.history)) ? queueData.history : [];
-      var isManagedQueue = !!(queueData && queueData.managed);
-      var qTotal = (queueData && queueData.total) || qItems.length;
 
       var qHead = document.createElement("div");
       qHead.className = "np-queue-header";
 
+      var qScroll = document.createElement("div");
+      qScroll.className = "np-queue-scroll";
+
+      queuePanel.appendChild(qHead);
+      queuePanel.appendChild(qScroll);
+      container.appendChild(queuePanel);
+
+      npRefs.queuePanelEl = queuePanel;
+      npRefs.queueHeaderEl = qHead;
+      npRefs.queueScrollEl = qScroll;
+      npRefs.queueHeaderSig = "";
+      npRefs.queueBodySig = "";
+      npRefs.queueScrollSpeakerId = "";
+    }
+
+    if (npRefs.queueScrollSpeakerId !== group.coordinator_id) {
+      npRefs.queueScrollSpeakerId = group.coordinator_id;
+      npRefs.queueScrollEl.scrollTop = 0;
+    }
+
+    var qItems = (queueData && Array.isArray(queueData.items)) ? queueData.items : [];
+    var qHistory = (queueData && Array.isArray(queueData.history)) ? queueData.history : [];
+    var isManagedQueue = !!(queueData && queueData.managed);
+    var qTotal = (queueData && queueData.total) || qItems.length;
+    var isQueueEmpty = qItems.length === 0 && qHistory.length === 0;
+    var pbUpper = (group.playback_state || "").toUpperCase();
+    var isActivePlayback = pbUpper === "PLAYING" || pbUpper === "PAUSED_PLAYBACK" || pbUpper === "TRANSITIONING";
+    var curPos = (queueData && queueData.current_position) || 0;
+    var hasOnlyCurrentTrack = isActivePlayback && curPos > 0 && qTotal <= 1 && qHistory.length === 0;
+    var canClearQueue = !isQueueEmpty && !hasOnlyCurrentTrack;
+
+    var headerSig = [
+      group.coordinator_id,
+      isManagedQueue ? "1" : "0",
+      String(qTotal),
+      String(qHistory.length),
+      state.queueHistoryOpen ? "1" : "0",
+      state.loadingQueue ? "1" : "0",
+      isQueueEmpty ? "1" : "0",
+      canClearQueue ? "1" : "0"
+    ].join("|");
+
+    if (headerSig !== npRefs.queueHeaderSig) {
+      var headFrag = document.createDocumentFragment();
+
       var qTitle = document.createElement("span");
       qTitle.className = "np-queue-header-title";
       qTitle.textContent = (isManagedQueue ? "Up Next \u00b7 " : "Queue \u00b7 ") + qTotal + " track" + (qTotal === 1 ? "" : "s");
-      qHead.appendChild(qTitle);
+      headFrag.appendChild(qTitle);
 
       var qActions = document.createElement("div");
       qActions.className = "np-queue-header-actions";
@@ -3587,28 +3706,36 @@
       qClearBtn.type = "button";
       qClearBtn.className = "btn-sm btn-danger";
       qClearBtn.textContent = "Clear Queue";
-      qClearBtn.disabled = (qItems.length === 0 && qHistory.length === 0) || state.loadingQueue;
+      qClearBtn.disabled = !canClearQueue || state.loadingQueue;
       qClearBtn.addEventListener("click", function () {
         triggerSonosQueueClear(group.coordinator_id, qClearBtn);
       });
 
       qActions.appendChild(qRefreshBtn);
       qActions.appendChild(qClearBtn);
-      qHead.appendChild(qActions);
-      queuePanel.appendChild(qHead);
+      headFrag.appendChild(qActions);
+
+      npRefs.queueHeaderEl.textContent = "";
+      npRefs.queueHeaderEl.appendChild(headFrag);
+      npRefs.queueHeaderSig = headerSig;
+    }
+
+    var bodySig = buildQueueBodySignature(group.coordinator_id, queueData, state.loadingQueue, state.queueHistoryOpen);
+    if (bodySig !== npRefs.queueBodySig) {
+      var prevScrollTop = npRefs.queueScrollEl.scrollTop;
+      var bodyFrag = document.createDocumentFragment();
 
       if (state.loadingQueue && !queueData) {
         var qpLoad = document.createElement("div");
         qpLoad.className = "np-queue-empty";
         qpLoad.textContent = "Loading Sonos queue\u2026";
-        queuePanel.appendChild(qpLoad);
-      } else if (qItems.length === 0 && qHistory.length === 0) {
+        bodyFrag.appendChild(qpLoad);
+      } else if (isQueueEmpty) {
         var qpEmpty = document.createElement("div");
         qpEmpty.className = "np-queue-empty";
         qpEmpty.textContent = "Sonos queue is empty. Queue a playlist, album, or track below.";
-        queuePanel.appendChild(qpEmpty);
+        bodyFrag.appendChild(qpEmpty);
       } else {
-        var curPos = queueData ? queueData.current_position : 0;
         if (qItems.length > 0) {
           var listWrap = document.createElement("div");
           listWrap.className = "np-queue-group";
@@ -3713,12 +3840,12 @@
             row.appendChild(rowActions);
             listWrap.appendChild(row);
           });
-          queuePanel.appendChild(listWrap);
+          bodyFrag.appendChild(listWrap);
         } else {
           var qpUpNextEmpty = document.createElement("div");
           qpUpNextEmpty.className = "np-queue-empty";
           qpUpNextEmpty.textContent = "Up Next is empty.";
-          queuePanel.appendChild(qpUpNextEmpty);
+          bodyFrag.appendChild(qpUpNextEmpty);
         }
 
         if (state.queueHistoryOpen && qHistory.length > 0) {
@@ -3784,10 +3911,14 @@
             histWrap.appendChild(hRow);
           });
 
-          queuePanel.appendChild(histWrap);
+          bodyFrag.appendChild(histWrap);
         }
       }
-      container.appendChild(queuePanel);
+
+      npRefs.queueScrollEl.textContent = "";
+      npRefs.queueScrollEl.appendChild(bodyFrag);
+      npRefs.queueBodySig = bodySig;
+      npRefs.queueScrollEl.scrollTop = prevScrollTop;
     }
   }
 

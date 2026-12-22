@@ -194,6 +194,21 @@ func removeTrackFromQueue(ctx context.Context, client *http.Client, addr, object
 	return err
 }
 
+func removeTrackRangeFromQueue(ctx context.Context, client *http.Client, addr string, startingIndex, numTracks int) error {
+	if numTracks <= 0 {
+		return nil
+	}
+	if startingIndex < 1 {
+		return fmt.Errorf("%w: startingIndex must be >= 1", ErrInvalidArgument)
+	}
+	args := fmt.Sprintf(
+		`<InstanceID>0</InstanceID><UpdateID>0</UpdateID><StartingIndex>%d</StartingIndex><NumberOfTracks>%d</NumberOfTracks>`,
+		startingIndex, numTracks,
+	)
+	_, err := soapCall(ctx, client, addr, pathAVTransport, urnAVTransport, "RemoveTrackRangeFromQueue", args)
+	return err
+}
+
 func addURIToQueue(ctx context.Context, client *http.Client, addr, uri, metadata string) (int, error) {
 	args := fmt.Sprintf(
 		`<InstanceID>0</InstanceID>`+

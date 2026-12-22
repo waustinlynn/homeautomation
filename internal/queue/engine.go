@@ -1019,7 +1019,18 @@ func (e *Engine) SetPlayMode(ctx context.Context, targetID string, shuffle bool,
 	return nil
 }
 
-// Clear empties and unmanages targetID's queue and clears the platform queue.
+func isPreservedPlaybackState(state string) bool {
+	switch strings.ToUpper(strings.TrimSpace(state)) {
+	case "PLAYING", "PAUSED_PLAYBACK", "TRANSITIONING":
+		return true
+	default:
+		return false
+	}
+}
+
+// Clear removes all upcoming and historical tracks from targetID's queue.
+// When a managed queue track is actively playing, paused, or transitioning on the platform,
+// that track is preserved as Current while the remaining queue is cleared; otherwise the full queue is cleared and unmanaged.
 func (e *Engine) Clear(ctx context.Context, targetID string) error {
 	if e.adapter == nil {
 		return errors.New("queue platform adapter is nil")
@@ -1028,6 +1039,76 @@ func (e *Engine) Clear(ctx context.Context, targetID string) error {
 	st := e.getTarget(targetID)
 	st.syncMu.Lock()
 	defer st.syncMu.Unlock()
+
+	e.mu.Lock()
+	if st.debounceTimer != nil {
+		st.debounceTimer.Stop()
+		st.debounceTimer = nil
+	}
+	st.pendingPausedSync = false
+	managed := st.managed
+	hasCurrent := st.current != nil
+	syncedPos := st.syncedPos
+	e.mu.Unlock()
+
+	if managed && hasCurrent {
+		obs, err := e.adapter.Observe(ctx, targetID)
+		if err != nil {
+			return err
+		}
+		keepPos := obs.QueuePosition
+		if keepPos < 1 && strings.EqualFold(strings.TrimSpace(obs.PlaybackState), "TRANSITIONING") && syncedPos >= 1 {
+			keepPos = syncedPos
+		}
+		if obs.Active && isPreservedPlaybackState(obs.PlaybackState) && keepPos >= 1 {
+			if err := e.adapter.ClearQueueExcept(ctx, targetID, keepPos); err != nil {
+				return err
+			}
+
+			e.mu.Lock()
+			if st.debounceTimer != nil {
+				st.debounceTimer.Stop()
+				st.debounceTimer = nil
+			}
+			st.pendingPausedSync = false
+			if st.managed {
+				if obs.TrackURI != "" && (st.current == nil || obs.TrackURI != st.current.URI) {
+					matched := false
+					for i := range st.upNext {
+						if st.upNext[i].URI == obs.TrackURI {
+							cur := st.upNext[i]
+							st.current = &cur
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						for i := len(st.history) - 1; i >= 0; i-- {
+							if st.history[i].URI == obs.TrackURI {
+								cur := st.history[i]
+								st.current = &cur
+								matched = true
+								break
+							}
+						}
+					}
+					if !matched {
+						e.yieldLocked(st)
+					}
+				}
+				if st.managed {
+					st.upNext = nil
+					st.origUpNext = nil
+					st.history = nil
+					st.syncedPos = 1
+					st.version++
+				}
+			}
+			e.mu.Unlock()
+			e.persist()
+			return nil
+		}
+	}
 
 	e.mu.Lock()
 	if st.debounceTimer != nil {
