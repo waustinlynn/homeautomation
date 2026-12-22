@@ -112,12 +112,16 @@ func TestClientAuthCodeWithSecretAndPersistence(t *testing.T) {
 		APIBaseURL:      apiURL,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	if st2 := c2.Status(context.Background()); !st2.Connected || !st2.TokenPersisted || st2.UserName != "Austin" {
+	if st2 := c2.Status(context.Background(), ""); !st2.Connected || !st2.TokenPersisted || st2.UserName != "Austin" {
 		t.Fatalf("expected reloaded client to stay connected, got %+v", st2)
 	}
 
 	// Disconnect clears tokens and removes persisted file.
-	if st3 := c2.Disconnect(); st3.Connected || st3.TokenPersisted {
+	st3, err := c2.Disconnect("")
+	if err != nil {
+		t.Fatalf("Disconnect failed: %v", err)
+	}
+	if st3.Connected || st3.TokenPersisted {
 		t.Fatalf("expected disconnected status, got %+v", st3)
 	}
 	if _, err := os.Stat(tokenPath); !errors.Is(err, os.ErrNotExist) {
@@ -269,7 +273,7 @@ func TestClientPlaylistsSearchAndRefresh(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	pls, err := c.ListPlaylists(ctx, false)
+	pls, err := c.ListPlaylists(ctx, "", false)
 	if err != nil {
 		t.Fatalf("ListPlaylists failed: %v", err)
 	}
@@ -280,19 +284,19 @@ func TestClientPlaylistsSearchAndRefresh(t *testing.T) {
 		t.Fatalf("expected 2 refresh calls (initial + 401 retry), got %d", refreshCalls.Load())
 	}
 
-	// Verify rotated refresh token was persisted to disk.
+	// Verify rotated refresh token was persisted to disk in v2 format.
 	raw, err := os.ReadFile(tokenPath)
 	if err != nil {
 		t.Fatalf("read persisted token: %v", err)
 	}
-	var persisted persistedToken
-	if err := json.Unmarshal(raw, &persisted); err != nil || persisted.RefreshToken != "ref-rotated" {
-		t.Fatalf("expected rotated refresh token persisted, got %s err=%v", raw, err)
+	var persisted persistedTokens
+	if err := json.Unmarshal(raw, &persisted); err != nil || persisted.Version != 2 || len(persisted.Accounts) != 1 || persisted.Accounts[0].RefreshToken != "ref-rotated" {
+		t.Fatalf("expected rotated refresh token persisted in v2 format, got %s err=%v", raw, err)
 	}
 
 	// Second call hits cache without hitting API again.
 	before := playlistCalls.Load()
-	if _, err := c.ListPlaylists(ctx, false); err != nil {
+	if _, err := c.ListPlaylists(ctx, "", false); err != nil {
 		t.Fatalf("cached ListPlaylists failed: %v", err)
 	}
 	if playlistCalls.Load() != before {
@@ -300,7 +304,7 @@ func TestClientPlaylistsSearchAndRefresh(t *testing.T) {
 	}
 
 	// Search caps limit=10 and skips null entries cleanly.
-	results, err := c.Search(ctx, "weezer", "all")
+	results, err := c.Search(ctx, "", "weezer", "all")
 	if err != nil {
 		t.Fatalf("Search failed: %v", err)
 	}
@@ -310,10 +314,10 @@ func TestClientPlaylistsSearchAndRefresh(t *testing.T) {
 	if len(results) != 3 || results[0].Type != "playlist" || results[1].Type != "album" || results[2].Type != "track" {
 		t.Fatalf("unexpected search results: %+v", results)
 	}
-	if _, err := c.Search(ctx, "", "all"); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := c.Search(ctx, "", "", "all"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for empty query, got %v", err)
 	}
-	if _, err := c.Search(ctx, "abc", "podcast"); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := c.Search(ctx, "", "abc", "podcast"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for unsupported type, got %v", err)
 	}
 
@@ -327,10 +331,10 @@ func TestClientPlaylistsSearchAndRefresh(t *testing.T) {
 		APIBaseURL:      apiURL,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	if _, err := cBroken.ListPlaylists(ctx, true); !errors.Is(err, ErrNotConnected) {
+	if _, err := cBroken.ListPlaylists(ctx, "", true); !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("expected ErrNotConnected on invalid_grant, got %v", err)
 	}
-	if cBroken.Status(ctx).Connected {
+	if cBroken.Status(ctx, "").Connected {
 		t.Fatalf("expected Connected=false after invalid_grant")
 	}
 }
@@ -393,6 +397,11 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 
 	accURL, apiURL := newMockSpotifyServers(t, func(kind string, w http.ResponseWriter, r *http.Request) {
 		if kind == "accounts" {
+			_ = r.ParseForm()
+			if r.Form.Get("refresh_token") == "ref-old" {
+				_, _ = io.WriteString(w, `{"access_token":"lim-tok","expires_in":3600}`)
+				return
+			}
 			n := refreshCount.Add(1)
 			if n == 1 {
 				_, _ = io.WriteString(w, `{"access_token":"lib-tok-1","refresh_token":"ref-1","expires_in":3600,"scope":"`+fullScopes+`"}`)
@@ -486,7 +495,7 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 		APIBaseURL:      apiURL,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	if stR := cReloaded.Status(ctx); !stR.LibraryEnabled || len(stR.Scopes) != 8 {
+	if stR := cReloaded.Status(ctx, ""); !stR.LibraryEnabled || len(stR.Scopes) != 8 {
 		t.Fatalf("expected persisted LibraryEnabled=true on reload, got %+v", stR)
 	}
 
@@ -500,22 +509,22 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 		APIBaseURL:      apiURL,
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	if stLim := cLimited.Status(ctx); stLim.LibraryEnabled {
+	if stLim := cLimited.Status(ctx, ""); stLim.LibraryEnabled {
 		t.Fatalf("expected LibraryEnabled=false when scope is empty, got %+v", stLim)
 	}
 
 	// Populate playlist, track, and album caches.
-	if _, err := c.ListPlaylists(ctx, false); err != nil {
+	if _, err := c.ListPlaylists(ctx, "", false); err != nil {
 		t.Fatalf("ListPlaylists failed: %v", err)
 	}
-	tracks, err := c.ListSavedTracks(ctx, false)
+	tracks, err := c.ListSavedTracks(ctx, "", false)
 	if err != nil {
 		t.Fatalf("ListSavedTracks failed: %v", err)
 	}
 	if len(tracks) != 2 || tracks[0].Name != "Track 1" || tracks[1].Name != "Track 2" {
 		t.Fatalf("unexpected tracks: %+v", tracks)
 	}
-	albums, err := c.ListSavedAlbums(ctx, false)
+	albums, err := c.ListSavedAlbums(ctx, "", false)
 	if err != nil {
 		t.Fatalf("ListSavedAlbums failed: %v", err)
 	}
@@ -524,10 +533,10 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 	}
 
 	// Second calls hit caches.
-	if _, err := c.ListSavedTracks(ctx, false); err != nil {
+	if _, err := c.ListSavedTracks(ctx, "", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.ListSavedAlbums(ctx, false); err != nil {
+	if _, err := c.ListSavedAlbums(ctx, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if tracksCalls.Load() != 2 || albumsCalls.Load() != 2 {
@@ -535,7 +544,7 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 	}
 
 	// SaveToLibrary triggers 401 refresh retry, sends PUT with query param uris, and invalidates caches.
-	saved, err := c.SaveToLibrary(ctx, []string{"https://open.spotify.com/track/T1?si=1", "spotify:track:T1", "spotify:album:A1"})
+	saved, err := c.SaveToLibrary(ctx, "", []string{"https://open.spotify.com/track/T1?si=1", "spotify:track:T1", "spotify:album:A1"})
 	if err != nil {
 		t.Fatalf("SaveToLibrary failed: %v", err)
 	}
@@ -547,13 +556,13 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 	}
 
 	// Verify caches were invalidated by SaveToLibrary.
-	if _, err := c.ListPlaylists(ctx, false); err != nil {
+	if _, err := c.ListPlaylists(ctx, "", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.ListSavedTracks(ctx, false); err != nil {
+	if _, err := c.ListSavedTracks(ctx, "", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.ListSavedAlbums(ctx, false); err != nil {
+	if _, err := c.ListSavedAlbums(ctx, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if playlistCalls.Load() != 2 || tracksCalls.Load() != 4 || albumsCalls.Load() != 4 {
@@ -562,7 +571,7 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 	}
 
 	// CheckLibrary queries /v1/me/library/contains and maps booleans by normalized URI.
-	contains, err := c.CheckLibrary(ctx, []string{"spotify:track:T1", "spotify:album:A2"})
+	contains, err := c.CheckLibrary(ctx, "", []string{"spotify:track:T1", "spotify:album:A2"})
 	if err != nil {
 		t.Fatalf("CheckLibrary failed: %v", err)
 	}
@@ -571,7 +580,7 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 	}
 
 	// RemoveFromLibrary sends DELETE and invalidates caches.
-	removed, err := c.RemoveFromLibrary(ctx, []string{"spotify:playlist:P1"})
+	removed, err := c.RemoveFromLibrary(ctx, "", []string{"spotify:playlist:P1"})
 	if err != nil {
 		t.Fatalf("RemoveFromLibrary failed: %v", err)
 	}
@@ -580,17 +589,17 @@ func TestClientLibraryOperationsTracksAlbumsAndScopes(t *testing.T) {
 	}
 
 	// Validation errors: empty, invalid URI, >40 URIs.
-	if _, err := c.SaveToLibrary(ctx, nil); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := c.SaveToLibrary(ctx, "", nil); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for empty URIs, got %v", err)
 	}
-	if _, err := c.SaveToLibrary(ctx, []string{"not-a-uri"}); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := c.SaveToLibrary(ctx, "", []string{"not-a-uri"}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for invalid URI, got %v", err)
 	}
 	tooMany := make([]string, 41)
 	for i := range tooMany {
 		tooMany[i] = "spotify:track:TrackID" + string(rune('A'+(i%26))) + string(rune('0'+(i%10)))
 	}
-	if _, err := c.CheckLibrary(ctx, tooMany); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := c.CheckLibrary(ctx, "", tooMany); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for >40 URIs, got %v", err)
 	}
 }
@@ -600,12 +609,10 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 	var playlistsCalls atomic.Int32
 	var playlistMetaCalls atomic.Int32
 	var albumMetaCalls atomic.Int32
-	var topCalls atomic.Int32
 	var playlistItemsCalls atomic.Int32
 	var playlistTracksCalls atomic.Int32
-	var lastTopRange string
 
-	allScopes := "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify user-read-recently-played user-read-currently-playing user-top-read"
+	allScopes := "playlist-read-private playlist-read-collaborative playlist-modify-public playlist-modify-private user-library-read user-library-modify user-follow-read user-follow-modify user-read-recently-played user-read-currently-playing"
 
 	accURL, apiURL := newMockSpotifyServers(t, func(kind string, w http.ResponseWriter, r *http.Request) {
 		if kind == "accounts" {
@@ -646,13 +653,6 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 				{"track":{"id":"r3b","uri":"spotify:track:R3B","name":"Artist Radio Song","duration_ms":185000,"artists":[{"name":"Artist Radio"}],"album":{"id":"ALBART","uri":"spotify:album:ALBART","name":"Fake Artist Album","total_tracks":11}},"played_at":"2026-12-14T19:25:00Z","context":{"type":"artist","uri":"spotify:artist:ART1"}},
 				{"track":{"id":"r4","uri":"spotify:track:R4","name":"Song 4","duration_ms":175000,"artists":[{"name":"Track Artist Fallback"}],"album":{"id":"ALBNULL","uri":"spotify:album:ALBNULL","name":"Null Context Album","total_tracks":12,"images":[{"url":"https://img/nullctx.jpg"}]}},"played_at":"2026-12-14T19:20:00Z","context":null},
 				{"track":{"id":"r5","uri":"spotify:track:R5","name":"Song 5","duration_ms":165000,"artists":[{"name":"Artist R5"}],"album":{"id":"ALB404FALLBACK","uri":"spotify:album:ALB404FALLBACK","name":"Recovered Album","total_tracks":7}},"played_at":"2026-12-14T19:10:00Z","context":{"type":"playlist","uri":"spotify:playlist:PL404"}}
-			]}`)
-		case "/v1/me/top/tracks":
-			topCalls.Add(1)
-			lastTopRange = r.URL.Query().Get("time_range")
-			_, _ = io.WriteString(w, `{"items":[
-				null,
-				{"id":"top1","uri":"spotify:track:TOP1","name":"Top Song","duration_ms":195000,"artists":[{"name":"Top Artist"}]}
 			]}`)
 		case "/v1/playlists/PLNEW/items":
 			playlistItemsCalls.Add(1)
@@ -713,10 +713,13 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 	}
 	u, _ := url.Parse(authURL)
 	gotScopes := strings.Fields(u.Query().Get("scope"))
-	for _, wantScope := range []string{"user-read-recently-played", "user-read-currently-playing", "user-top-read"} {
+	for _, wantScope := range []string{"user-read-recently-played", "user-read-currently-playing"} {
 		if !slices.Contains(gotScopes, wantScope) {
 			t.Fatalf("expected scope %q in auth URL scopes %v", wantScope, gotScopes)
 		}
+	}
+	if slices.Contains(gotScopes, "user-top-read") {
+		t.Fatalf("did not expect user-top-read in auth URL scopes %v", gotScopes)
 	}
 
 	st, err := c.CompleteCallback(ctx, "c1", u.Query().Get("state"))
@@ -728,7 +731,7 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 	}
 
 	// ListRecentlyPlayed returns currently-playing + recently-played playlists & albums only (excludes null/artist contexts and 404 playlist fallbacks).
-	recent, err := c.ListRecentlyPlayed(ctx, false)
+	recent, err := c.ListRecentlyPlayed(ctx, "", false)
 	if err != nil {
 		t.Fatalf("ListRecentlyPlayed failed: %v", err)
 	}
@@ -750,7 +753,7 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 	if playlistsCalls.Load() != 1 || playlistMetaCalls.Load() != 3 {
 		t.Fatalf("expected 1 /me/playlists call and 3 playlist meta calls, got playlists=%d meta=%d", playlistsCalls.Load(), playlistMetaCalls.Load())
 	}
-	if _, err := c.ListRecentlyPlayed(ctx, false); err != nil {
+	if _, err := c.ListRecentlyPlayed(ctx, "", false); err != nil {
 		t.Fatal(err)
 	}
 	if recentCalls.Load() != 1 {
@@ -758,7 +761,7 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 	}
 
 	// Force refresh reuses cached playlist metadata (PLNOW, PLUNLISTED) without re-fetching, only retrying PL404.
-	if _, err := c.ListRecentlyPlayed(ctx, true); err != nil {
+	if _, err := c.ListRecentlyPlayed(ctx, "", true); err != nil {
 		t.Fatalf("ListRecentlyPlayed forceRefresh failed: %v", err)
 	}
 	if recentCalls.Load() != 2 || playlistMetaCalls.Load() != 4 {
@@ -766,15 +769,15 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 	}
 
 	// RecordPlayed tracks local playlist/album plays, ignores tracks, enriches from cache, updates warm recentCache in-place, and sorts first.
-	c.RecordPlayed(Item{URI: "spotify:track:IGNORED", Name: "Ignored Track"})
-	c.RecordPlayed(Item{
+	c.RecordPlayed("", Item{URI: "spotify:track:IGNORED", Name: "Ignored Track"})
+	c.RecordPlayed("", Item{
 		URI:      "https://open.spotify.com/album/LOCALB1?si=xyz",
 		Name:     "Locally Played Album",
 		Subtitle: "Local Artist · 11 tracks",
 		ImageURL: "https://img/local.jpg",
 	})
-	c.RecordPlayed(Item{URI: "spotify:playlist:PLME", Name: ""}) // Enriched from playlistCache
-	withLocal, err := c.ListRecentlyPlayed(ctx, false)
+	c.RecordPlayed("", Item{URI: "spotify:playlist:PLME", Name: ""}) // Enriched from playlistCache
+	withLocal, err := c.ListRecentlyPlayed(ctx, "", false)
 	if err != nil {
 		t.Fatalf("ListRecentlyPlayed after RecordPlayed failed: %v", err)
 	}
@@ -788,45 +791,27 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 		t.Fatalf("expected PLME then LOCALB1 at top of recently played, got %+v", withLocal[:2])
 	}
 
-	// ListTopTracks defaults to short_term, supports medium_term/long_term, rejects invalid range.
-	topDefault, err := c.ListTopTracks(ctx, "", false)
-	if err != nil {
-		t.Fatalf("ListTopTracks default failed: %v", err)
-	}
-	if lastTopRange != "short_term" || len(topDefault) != 1 || topDefault[0].DurationMS != 195000 {
-		t.Fatalf("unexpected default top tracks: range=%q items=%+v", lastTopRange, topDefault)
-	}
-	if _, err := c.ListTopTracks(ctx, "medium_term", false); err != nil {
-		t.Fatalf("ListTopTracks medium_term failed: %v", err)
-	}
-	if lastTopRange != "medium_term" || topCalls.Load() != 2 {
-		t.Fatalf("expected separate cache for medium_term, range=%q calls=%d", lastTopRange, topCalls.Load())
-	}
-	if _, err := c.ListTopTracks(ctx, "weekly", false); !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("expected ErrInvalidArgument for invalid time_range, got %v", err)
-	}
-
 	// ListPlaylistTracks supports both item & track, skips non-tracks, falls back on 404, validates ID.
-	plTracks, err := c.ListPlaylistTracks(ctx, "PLNEW")
+	plTracks, err := c.ListPlaylistTracks(ctx, "", "PLNEW")
 	if err != nil {
 		t.Fatalf("ListPlaylistTracks PLNEW failed: %v", err)
 	}
 	if len(plTracks) != 2 || plTracks[0].URI != "spotify:track:PT1" || plTracks[1].URI != "spotify:track:PT2" {
 		t.Fatalf("unexpected PLNEW tracks: %+v", plTracks)
 	}
-	plFallback, err := c.ListPlaylistTracks(ctx, "PLOLD")
+	plFallback, err := c.ListPlaylistTracks(ctx, "", "PLOLD")
 	if err != nil {
 		t.Fatalf("ListPlaylistTracks PLOLD fallback failed: %v", err)
 	}
 	if len(plFallback) != 1 || plFallback[0].URI != "spotify:track:PO1" || playlistTracksCalls.Load() != 1 {
 		t.Fatalf("unexpected PLOLD fallback result: items=%+v calls=%d", plFallback, playlistTracksCalls.Load())
 	}
-	if _, err := c.ListPlaylistTracks(ctx, "bad-id!"); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := c.ListPlaylistTracks(ctx, "", "bad-id!"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for invalid playlist id, got %v", err)
 	}
 
 	// ListAlbumTracks attaches parent album name/image and paginates.
-	albTracks, err := c.ListAlbumTracks(ctx, "ALB1")
+	albTracks, err := c.ListAlbumTracks(ctx, "", "ALB1")
 	if err != nil {
 		t.Fatalf("ListAlbumTracks failed: %v", err)
 	}
@@ -834,18 +819,19 @@ func TestClientHistoryAndDrillDown(t *testing.T) {
 		!strings.Contains(albTracks[0].Subtitle, "Parent Album") || albTracks[1].URI != "spotify:track:AT2" {
 		t.Fatalf("unexpected album tracks: %+v", albTracks)
 	}
-	if _, err := c.ListAlbumTracks(ctx, "../bad"); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := c.ListAlbumTracks(ctx, "", "../bad"); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for invalid album id, got %v", err)
 	}
 
-	// Disconnect clears localRecent and recentMetaCache.
-	c.Disconnect()
+	// Disconnect clears accounts and caches.
+	if _, err := c.Disconnect(""); err != nil {
+		t.Fatalf("Disconnect failed: %v", err)
+	}
 	c.mu.RLock()
-	localLen := len(c.localRecent)
-	metaLen := len(c.recentMetaCache)
+	acctLen := len(c.accounts)
 	c.mu.RUnlock()
-	if localLen != 0 || metaLen != 0 {
-		t.Fatalf("expected Disconnect to clear localRecent and recentMetaCache, got local=%d meta=%d", localLen, metaLen)
+	if acctLen != 0 {
+		t.Fatalf("expected Disconnect to clear accounts, got len=%d", acctLen)
 	}
 }
 
@@ -890,7 +876,7 @@ func TestClientLocalRecentPersistenceAndCurrentlyPlayingErrors(t *testing.T) {
 		t.Fatalf("expected derived recent file %q, got %q", recentFile, c1.cfg.RecentFile)
 	}
 
-	c1.RecordPlayed(Item{
+	c1.RecordPlayed("", Item{
 		URI:        "spotify:playlist:SONOS1",
 		Name:       "Sonos Morning Mix",
 		Subtitle:   "Austin · 25 tracks",
@@ -919,7 +905,7 @@ func TestClientLocalRecentPersistenceAndCurrentlyPlayingErrors(t *testing.T) {
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	ctx := context.Background()
-	items, err := c2.ListRecentlyPlayed(ctx, false)
+	items, err := c2.ListRecentlyPlayed(ctx, "", false)
 	if err != nil {
 		t.Fatalf("ListRecentlyPlayed with 204 currently-playing failed: %v", err)
 	}
@@ -928,7 +914,7 @@ func TestClientLocalRecentPersistenceAndCurrentlyPlayingErrors(t *testing.T) {
 	}
 
 	curStatus.Store(http.StatusUnauthorized)
-	items, err = c2.ListRecentlyPlayed(ctx, true)
+	items, err = c2.ListRecentlyPlayed(ctx, "", true)
 	if err != nil {
 		t.Fatalf("ListRecentlyPlayed with 401 currently-playing should be best-effort, got: %v", err)
 	}
@@ -937,8 +923,327 @@ func TestClientLocalRecentPersistenceAndCurrentlyPlayingErrors(t *testing.T) {
 	}
 
 	// Disconnect removes persisted recent file.
-	c2.Disconnect()
+	if _, err := c2.Disconnect(""); err != nil {
+		t.Fatalf("Disconnect failed: %v", err)
+	}
 	if _, err := os.Stat(recentFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected Disconnect to delete recent file, got stat err=%v", err)
+	}
+}
+
+func TestClientMultiAccountLifecycleAndIsolation(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "tokens.json")
+	recentFile := filepath.Join(dir, "recent.json")
+
+	var u2Revoked atomic.Bool
+	fullScopes := "playlist-read-private user-library-read user-library-modify playlist-modify-public playlist-modify-private user-read-recently-played user-read-currently-playing"
+
+	accURL, apiURL := newMockSpotifyServers(t, func(kind string, w http.ResponseWriter, r *http.Request) {
+		if kind == "accounts" {
+			_ = r.ParseForm()
+			switch r.Form.Get("code") {
+			case "code-u1":
+				_, _ = io.WriteString(w, `{"access_token":"tok-u1","refresh_token":"ref-u1","expires_in":3600,"scope":"`+fullScopes+`"}`)
+			case "code-u1-reauth":
+				_, _ = io.WriteString(w, `{"access_token":"tok-u1-new","refresh_token":"ref-u1-new","expires_in":3600,"scope":"`+fullScopes+`"}`)
+			case "code-u2":
+				_, _ = io.WriteString(w, `{"access_token":"tok-u2","refresh_token":"ref-u2","expires_in":3600,"scope":"playlist-read-private"}`)
+			default:
+				if r.Form.Get("grant_type") == "refresh_token" {
+					switch r.Form.Get("refresh_token") {
+					case "ref-u1", "ref-u1-new":
+						_, _ = io.WriteString(w, `{"access_token":"tok-u1-ref","expires_in":3600}`)
+					case "ref-u2":
+						if u2Revoked.Load() {
+							w.WriteHeader(http.StatusBadRequest)
+							_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"revoked"}`)
+							return
+						}
+						_, _ = io.WriteString(w, `{"access_token":"tok-u2-ref","expires_in":3600}`)
+					default:
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+					}
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+			}
+			return
+		}
+
+		auth := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/v1/me":
+			switch auth {
+			case "Bearer tok-u1", "Bearer tok-u1-new", "Bearer tok-u1-ref":
+				_, _ = io.WriteString(w, `{"id":"u1","display_name":"Austin"}`)
+			case "Bearer tok-u2", "Bearer tok-u2-ref":
+				_, _ = io.WriteString(w, `{"id":"u2","display_name":"Alex"}`)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		case "/v1/me/playlists":
+			switch auth {
+			case "Bearer tok-u1", "Bearer tok-u1-new", "Bearer tok-u1-ref":
+				_, _ = io.WriteString(w, `{"items":[{"id":"p1","uri":"spotify:playlist:P1","name":"Austin Mix"}],"next":""}`)
+			case "Bearer tok-u2", "Bearer tok-u2-ref":
+				_, _ = io.WriteString(w, `{"items":[{"id":"p2","uri":"spotify:playlist:P2","name":"Alex Mix"}],"next":""}`)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		case "/v1/me/player/currently-playing":
+			w.WriteHeader(http.StatusNoContent)
+		case "/v1/me/player/recently-played":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	c := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		TokenFile:       tokenFile,
+		RecentFile:      recentFile,
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	ctx := context.Background()
+
+	// StartAuth includes show_dialog=true so household members can sign in as different users.
+	auth1, _, err := c.StartAuth()
+	if err != nil {
+		t.Fatalf("StartAuth 1 failed: %v", err)
+	}
+	uAuth1, _ := url.Parse(auth1)
+	if uAuth1.Query().Get("show_dialog") != "true" {
+		t.Fatalf("expected show_dialog=true in auth URL %q", auth1)
+	}
+	st1, err := c.CompleteCallback(ctx, "code-u1", uAuth1.Query().Get("state"))
+	if err != nil {
+		t.Fatalf("CompleteCallback u1 failed: %v", err)
+	}
+	if !st1.Connected || st1.ActiveAccountID != "u1" || st1.DefaultAccountID != "u1" || len(st1.Accounts) != 1 {
+		t.Fatalf("unexpected st1: %+v", st1)
+	}
+
+	// Connect second account u2.
+	auth2, _, _ := c.StartAuth()
+	uAuth2, _ := url.Parse(auth2)
+	st2, err := c.CompleteCallback(ctx, "code-u2", uAuth2.Query().Get("state"))
+	if err != nil {
+		t.Fatalf("CompleteCallback u2 failed: %v", err)
+	}
+	if !st2.Connected || st2.ActiveAccountID != "u2" || st2.DefaultAccountID != "u1" || len(st2.Accounts) != 2 {
+		t.Fatalf("unexpected st2: %+v", st2)
+	}
+	if st2.Accounts[0].ID != "u1" || !st2.Accounts[0].Default || !st2.Accounts[0].LibraryEnabled ||
+		st2.Accounts[1].ID != "u2" || st2.Accounts[1].Default || st2.Accounts[1].LibraryEnabled {
+		t.Fatalf("unexpected accounts slice: %+v", st2.Accounts)
+	}
+
+	// Verify per-account playlists and local recent isolation.
+	pls1, err := c.ListPlaylists(ctx, "u1", false)
+	if err != nil || len(pls1) != 1 || pls1[0].Name != "Austin Mix" {
+		t.Fatalf("expected u1 playlist Austin Mix, got %+v err=%v", pls1, err)
+	}
+	pls2, err := c.ListPlaylists(ctx, "u2", false)
+	if err != nil || len(pls2) != 1 || pls2[0].Name != "Alex Mix" {
+		t.Fatalf("expected u2 playlist Alex Mix, got %+v err=%v", pls2, err)
+	}
+	c.RecordPlayed("u1", Item{URI: "spotify:playlist:U1REC", Name: "U1 Recent"})
+	c.RecordPlayed("u2", Item{URI: "spotify:playlist:U2REC", Name: "U2 Recent"})
+
+	rec1, err := c.ListRecentlyPlayed(ctx, "u1", false)
+	if err != nil || len(rec1) != 1 || rec1[0].URI != "spotify:playlist:U1REC" {
+		t.Fatalf("unexpected u1 recent: %+v err=%v", rec1, err)
+	}
+	rec2, err := c.ListRecentlyPlayed(ctx, "u2", false)
+	if err != nil || len(rec2) != 1 || rec2[0].URI != "spotify:playlist:U2REC" {
+		t.Fatalf("unexpected u2 recent: %+v err=%v", rec2, err)
+	}
+
+	// Reconnecting u1 updates in place without duplicating u1 and preserves u1 localRecent.
+	authRe, _, _ := c.StartAuth()
+	uAuthRe, _ := url.Parse(authRe)
+	stRe, err := c.CompleteCallback(ctx, "code-u1-reauth", uAuthRe.Query().Get("state"))
+	if err != nil {
+		t.Fatalf("CompleteCallback u1 reauth failed: %v", err)
+	}
+	if len(stRe.Accounts) != 2 || stRe.ActiveAccountID != "u1" {
+		t.Fatalf("expected 2 accounts after u1 reauth, got %+v", stRe)
+	}
+	rec1After, err := c.ListRecentlyPlayed(ctx, "u1", false)
+	if err != nil || len(rec1After) != 1 || rec1After[0].URI != "spotify:playlist:U1REC" {
+		t.Fatalf("expected u1 localRecent preserved after reauth, got %+v err=%v", rec1After, err)
+	}
+
+	// Unknown account returns ErrAccountNotFound on data methods and falls back to default on Status.
+	if _, err := c.ListPlaylists(ctx, "missing", false); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on ListPlaylists, got %v", err)
+	}
+	if _, err := c.Search(ctx, "missing", "foo", "all"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on Search, got %v", err)
+	}
+	if _, err := c.ListSavedTracks(ctx, "missing", false); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on ListSavedTracks, got %v", err)
+	}
+	if _, err := c.ListSavedAlbums(ctx, "missing", false); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on ListSavedAlbums, got %v", err)
+	}
+	if _, err := c.ListRecentlyPlayed(ctx, "missing", false); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on ListRecentlyPlayed, got %v", err)
+	}
+	if _, err := c.ListPlaylistTracks(ctx, "missing", "P1"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on ListPlaylistTracks, got %v", err)
+	}
+	if _, err := c.ListAlbumTracks(ctx, "missing", "A1"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on ListAlbumTracks, got %v", err)
+	}
+	if _, err := c.SaveToLibrary(ctx, "missing", []string{"spotify:track:T1"}); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on SaveToLibrary, got %v", err)
+	}
+	if _, err := c.RemoveFromLibrary(ctx, "missing", []string{"spotify:track:T1"}); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on RemoveFromLibrary, got %v", err)
+	}
+	if _, err := c.CheckLibrary(ctx, "missing", []string{"spotify:track:T1"}); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on CheckLibrary, got %v", err)
+	}
+	if stFallback := c.Status(ctx, "missing"); stFallback.ActiveAccountID != "u1" {
+		t.Fatalf("expected Status fallback to default u1, got %+v", stFallback)
+	}
+
+	// SetDefaultAccount updates default and persists across reload.
+	if _, err := c.SetDefaultAccount(""); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for empty SetDefaultAccount, got %v", err)
+	}
+	if _, err := c.SetDefaultAccount("missing"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound for unknown SetDefaultAccount, got %v", err)
+	}
+	stDef, err := c.SetDefaultAccount("u2")
+	if err != nil || stDef.DefaultAccountID != "u2" || stDef.ActiveAccountID != "u2" {
+		t.Fatalf("SetDefaultAccount u2 failed: %+v err=%v", stDef, err)
+	}
+
+	cReload := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		TokenFile:       tokenFile,
+		RecentFile:      recentFile,
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	stReload := cReload.Status(ctx, "")
+	if stReload.DefaultAccountID != "u2" || stReload.ActiveAccountID != "u2" || len(stReload.Accounts) != 2 {
+		t.Fatalf("unexpected status after reload: %+v", stReload)
+	}
+
+	// invalid_grant on u2 removes only u2 and promotes u1 to default.
+	u2Revoked.Store(true)
+	cReload.mu.Lock()
+	cReload.accounts["u2"].accessToken = ""
+	cReload.mu.Unlock()
+	if _, err := cReload.ListPlaylists(ctx, "u2", true); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("expected ErrNotConnected on revoked u2, got %v", err)
+	}
+	stAfterRevoke := cReload.Status(ctx, "")
+	if !stAfterRevoke.Connected || len(stAfterRevoke.Accounts) != 1 || stAfterRevoke.DefaultAccountID != "u1" {
+		t.Fatalf("expected only u1 remaining and default after u2 invalid_grant, got %+v", stAfterRevoke)
+	}
+
+	// Re-add u2, then Disconnect("u1") promotes u2 to default, and Disconnect("") clears all.
+	u2Revoked.Store(false)
+	auth2b, _, _ := cReload.StartAuth()
+	uAuth2b, _ := url.Parse(auth2b)
+	if _, err := cReload.CompleteCallback(ctx, "code-u2", uAuth2b.Query().Get("state")); err != nil {
+		t.Fatalf("re-adding u2 failed: %v", err)
+	}
+	stAfterDel1, err := cReload.Disconnect("u1")
+	if err != nil {
+		t.Fatalf("Disconnect(u1) failed: %v", err)
+	}
+	if !stAfterDel1.Connected || len(stAfterDel1.Accounts) != 1 || stAfterDel1.DefaultAccountID != "u2" {
+		t.Fatalf("expected u2 promoted to default after Disconnect(u1), got %+v", stAfterDel1)
+	}
+	if _, err := cReload.Disconnect("missing"); !errors.Is(err, ErrAccountNotFound) {
+		t.Fatalf("expected ErrAccountNotFound on Disconnect(missing), got %v", err)
+	}
+	stCleared, err := cReload.Disconnect("")
+	if err != nil || stCleared.Connected || len(stCleared.Accounts) != 0 {
+		t.Fatalf("expected all accounts cleared after Disconnect(\"\"), got %+v err=%v", stCleared, err)
+	}
+	if _, err := os.Stat(tokenFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected tokenFile removed after Disconnect(\"\"), got err=%v", err)
+	}
+	if _, err := os.Stat(recentFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected recentFile removed after Disconnect(\"\"), got err=%v", err)
+	}
+}
+
+func TestClientLegacyV1Migration(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, ".spotify-token.json")
+	recentFile := filepath.Join(dir, ".spotify-recent.json")
+
+	if err := os.WriteFile(tokenFile, []byte(`{"refresh_token":"ref-legacy","user_name":"Legacy User","scope":"user-library-read"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recentFile, []byte(`{"items":[{"uri":"spotify:playlist:OLD1","name":"Old Mix"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	accURL, apiURL := newMockSpotifyServers(t, func(kind string, w http.ResponseWriter, r *http.Request) {
+		if kind == "accounts" {
+			_, _ = io.WriteString(w, `{"access_token":"tok-legacy","expires_in":3600}`)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/me":
+			_, _ = io.WriteString(w, `{"id":"u-legacy","display_name":"Legacy User"}`)
+		case "/v1/me/player/recently-played":
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	c := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		TokenFile:       tokenFile,
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
+	ctx := context.Background()
+	st := c.Status(ctx, "")
+	if !st.Connected || st.ActiveAccountID != "u-legacy" || st.DefaultAccountID != "u-legacy" || st.UserName != "Legacy User" {
+		t.Fatalf("expected legacy account migrated to u-legacy, got %+v", st)
+	}
+
+	// Reload from migrated v2 files and verify recent item preserved under u-legacy.
+	c2 := NewClient(Config{
+		ClientID:        "cid",
+		ClientSecret:    "sec",
+		RedirectURI:     "http://127.0.0.1:8080/api/spotify/callback",
+		TokenFile:       tokenFile,
+		AccountsBaseURL: accURL,
+		APIBaseURL:      apiURL,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	st2 := c2.Status(ctx, "")
+	if !st2.Connected || st2.ActiveAccountID != "u-legacy" || len(st2.Accounts) != 1 {
+		t.Fatalf("expected migrated v2 token file on reload, got %+v", st2)
+	}
+	rec, err := c2.ListRecentlyPlayed(ctx, "u-legacy", false)
+	if err != nil || len(rec) != 1 || rec[0].URI != "spotify:playlist:OLD1" {
+		t.Fatalf("expected legacy recent item migrated under u-legacy, got %+v err=%v", rec, err)
 	}
 }

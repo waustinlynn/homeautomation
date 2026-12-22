@@ -49,9 +49,12 @@ ssh <pi-user>@<pi-hostname>.local 'sudo bash ~/homeautomation-deploy/install-pi.
 
 The installer:
 1. Installs Docker Engine + Docker Compose plugin if not already present.
-2. Places `docker-compose.yml` in `/opt/homeautomation/`.
-3. Installs and starts `homeautomation-update.timer` (pulls GHCR every 60s and prunes old images).
-4. Pulls `ghcr.io/waustinlynn/homeautomation:latest` and starts the container on port `80`.
+2. Installs Bluetooth & PipeWire host packages (`bluez`, `pipewire`, `pipewire-pulse`, `wireplumber`, `libspa-0.2-bluetooth`, `pulseaudio-utils`, `python3-dbus`, `python3-gi`, `rfkill`), enables user lingering + PipeWire, and configures `homeautomation-bt-bridge.service` over `/opt/homeautomation/run/bt-bridge.sock`.
+3. Places `docker-compose.yml` in `/opt/homeautomation/`.
+4. Installs and starts `homeautomation-update.timer` (pulls GHCR every 60s and prunes old images).
+5. Pulls `ghcr.io/waustinlynn/homeautomation:latest` and starts the container on port `80`.
+
+*(Note: Because `homeautomation-update.timer` only pulls updated container images, re-copy `deploy/` and re-run `sudo bash ~/homeautomation-deploy/install-pi.sh` whenever `deploy/` changes such as the Bluetooth bridge setup. It preserves `/opt/homeautomation/.env`.)*
 
 *(If your Pi has `ufw` enabled, allow port 80 on your local subnet: `sudo ufw allow from 192.168.0.0/16 to any port 80 proto tcp`.)*
 
@@ -90,6 +93,15 @@ The server discovers Sonos speakers directly on your LAN via SSDP multicast (`ne
 - **Speaker & Group Control:** Select any speaker or group as the playback target, trigger stations, control play/pause/stop and per-speaker volume, and group or ungroup rooms.
 - **Multicast Fallback:** If UDP multicast (`239.255.255.250:1900`) is blocked across subnets/VLANs, set `SONOS_SPEAKER_IPS=192.168.1.50` (one or more comma-separated speaker IPs) in `/opt/homeautomation/.env` or your local environment.
 
+## Bluetooth Speakers
+
+Manage Bluetooth speakers directly from the **Bluetooth Speakers** card on the dashboard:
+
+- **Scan, Pair & Connect:** Scan for nearby devices (filtered to audio devices by default), pair with auto-accept BlueZ agent (`Trusted=true`), connect/disconnect, and forget paired devices.
+- **Volume & Mute:** Adjust per-speaker PipeWire audio volume (`0–100%`) and mute state for connected Bluetooth speakers.
+- **Multi-Adapter Ready:** Automatically exposes an adapter selector if you attach a second USB Bluetooth dongle alongside the Pi 5's built-in radio.
+- **Host Bridge Socket:** The hardened container talks to the host `homeautomation-bt-bridge.service` over `BT_BRIDGE_SOCKET` (`/run/homeautomation/bt-bridge.sock` in Compose). For local non-Docker testing, you can run `python3 deploy/bt-bridge/bt-bridge.py` and set `BT_BRIDGE_SOCKET` in `.env`.
+
 ## Spotify Integration
 
 Browse your **My Playlists** and search Spotify playlists, albums, and tracks (`limit=10` per search), then **Play** or **Queue** them directly on any Sonos speaker or group via local UPnP:
@@ -100,7 +112,8 @@ Browse your **My Playlists** and search Spotify playlists, albums, and tracks (`
    *(Note: Spotify rejects `localhost` and plain `http://` LAN IPs—always use `127.0.0.1` with an explicit port.)*
 2. **Server Env Vars:** Set `SPOTIFY_CLIENT_ID` (and optionally `SPOTIFY_CLIENT_SECRET` for standard Auth Code flow; if omitted, PKCE is used automatically) in `/opt/homeautomation/.env` or your shell environment.
 3. **Connecting from Another Device on Your LAN:** Click **Connect Spotify** in the UI. When accessing the dashboard from `http://raspberrypi.local` or a LAN IP, approve access in the Spotify tab, then copy the final redirected `http://127.0.0.1:...` URL from your browser's address bar and paste it into **Complete Login**. The server persists the refresh token to `/opt/homeautomation/data/spotify-token.json` (`0600`) across container restarts (or you can pre-seed `SPOTIFY_REFRESH_TOKEN` in `.env`).
-4. **Sonos Playback Requirement:** Link your Spotify account inside the official Sonos mobile/desktop app so speakers can resolve `x-sonos-spotify` / `x-rincon-cpcontainer` URIs. The server auto-detects Sonos's Spotify service ID (`sid`) and account serial (`sn`) from Sonos Favorites when available (falling back to `sid=9` / `sid=12`), or you can pin them with `SONOS_SPOTIFY_SID` and `SONOS_SPOTIFY_SN`.
+4. **Multiple Household Accounts:** You can connect multiple Spotify Premium accounts (allowlisted under the same Spotify Developer App) from **System** using **Add / Reconnect Account** (or **Copy Login Link** for another user's browser/incognito window), set a server default account, or unlink individual accounts. When more than one account is connected, an **Account** selector appears in the Spotify card header so each browser/device can independently choose its active account (persisted in `localStorage`).
+5. **Sonos Playback Requirement:** Link your Spotify account inside the official Sonos mobile/desktop app so speakers can resolve `x-sonos-spotify` / `x-rincon-cpcontainer` URIs. The server auto-detects Sonos's Spotify service ID (`sid`) and account serial (`sn`) from Sonos Favorites when available (falling back to `sid=9` / `sid=12`), or you can pin them with `SONOS_SPOTIFY_SID` and `SONOS_SPOTIFY_SN`.
 
 ## Accessing on Your Home Network
 
@@ -118,6 +131,10 @@ Run these on the Raspberry Pi over SSH:
 ```bash
 # View live application logs
 docker logs -f homeautomation
+
+# Check host Bluetooth/PipeWire bridge service & logs
+systemctl status homeautomation-bt-bridge.service --no-pager
+journalctl -u homeautomation-bt-bridge.service -n 30 --no-pager
 
 # Check auto-update timer schedule
 systemctl list-timers homeautomation-update.timer

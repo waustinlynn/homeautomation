@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/waustinlynn/homeautomation/internal/bluetooth"
 	"github.com/waustinlynn/homeautomation/internal/server"
 	"github.com/waustinlynn/homeautomation/internal/sonos"
 	"github.com/waustinlynn/homeautomation/internal/spotify"
@@ -49,20 +51,31 @@ func main() {
 	sonosSpotifySID := parseOptionalIntEnv("SONOS_SPOTIFY_SID", logger)
 	sonosSpotifySN := parseOptionalIntEnv("SONOS_SPOTIFY_SN", logger)
 
+	tokenFile := strings.TrimSpace(os.Getenv("SPOTIFY_TOKEN_FILE"))
+	if tokenFile == "" {
+		tokenFile = ".spotify-token.json"
+	}
+	queueStateFile := strings.TrimSpace(os.Getenv("QUEUE_STATE_FILE"))
+	if queueStateFile == "" {
+		dir := filepath.Dir(tokenFile)
+		if dir != "" && dir != "." {
+			queueStateFile = filepath.Join(dir, "sonos-queues.json")
+		} else {
+			queueStateFile = ".sonos-queues.json"
+		}
+	}
+
 	sonosMgr := sonos.NewManager(sonos.Config{
-		SeedIPs:    seedIPs,
-		SpotifySID: sonosSpotifySID,
-		SpotifySN:  sonosSpotifySN,
-		Logger:     logger,
+		SeedIPs:        seedIPs,
+		SpotifySID:     sonosSpotifySID,
+		SpotifySN:      sonosSpotifySN,
+		QueueStateFile: queueStateFile,
+		Logger:         logger,
 	})
 
 	redirectURI := strings.TrimSpace(os.Getenv("SPOTIFY_REDIRECT_URI"))
 	if redirectURI == "" {
 		redirectURI = "http://127.0.0.1:" + port + "/api/spotify/callback"
-	}
-	tokenFile := strings.TrimSpace(os.Getenv("SPOTIFY_TOKEN_FILE"))
-	if tokenFile == "" {
-		tokenFile = ".spotify-token.json"
 	}
 	spotifyClient := spotify.NewClient(spotify.Config{
 		ClientID:     os.Getenv("SPOTIFY_CLIENT_ID"),
@@ -72,6 +85,11 @@ func main() {
 		TokenFile:    tokenFile,
 		RecentFile:   strings.TrimSpace(os.Getenv("SPOTIFY_RECENT_FILE")),
 		Logger:       logger,
+	})
+
+	btClient := bluetooth.NewClient(bluetooth.Config{
+		SocketPath: strings.TrimSpace(os.Getenv("BT_BRIDGE_SOCKET")),
+		Logger:     logger,
 	})
 
 	addr := net.JoinHostPort(host, port)
@@ -85,7 +103,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	srv := server.NewServer(addr, info, sonosMgr, spotifyClient, logger)
+	sonosMgr.Start(ctx)
+	defer sonosMgr.Close()
+
+	srv := server.NewServer(addr, info, sonosMgr, spotifyClient, btClient, logger)
 
 	errCh := make(chan error, 1)
 	go func() {

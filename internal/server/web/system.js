@@ -5,7 +5,8 @@
     status: null,
     authPending: false,
     authURL: "",
-    disconnecting: false
+    disconnectingId: "",
+    settingDefaultId: ""
   };
 
   var toastTimer = null;
@@ -97,11 +98,13 @@
     return Promise.resolve(false);
   }
 
-  function loadSpotifyStatus() {
+  function loadSpotifyStatus(clearAuthIfGrew) {
+    var prevCount = (state.status && Array.isArray(state.status.accounts)) ? state.status.accounts.length : 0;
     return apiJSON("/api/spotify/status", "GET")
       .then(function (data) {
         state.status = data;
-        if (data && data.connected && data.library_enabled && data.history_enabled) {
+        var nextCount = (data && Array.isArray(data.accounts)) ? data.accounts.length : 0;
+        if (clearAuthIfGrew && data && data.connected && (prevCount === 0 || nextCount > prevCount)) {
           state.authPending = false;
           state.authURL = "";
         }
@@ -175,21 +178,40 @@
       });
   }
 
-  function unlinkSpotify() {
-    state.disconnecting = true;
+  function unlinkSpotifyAccount(accountId, label) {
+    state.disconnectingId = accountId;
     render();
-    apiJSON("/api/spotify/disconnect", "POST", {})
+    apiJSON("/api/spotify/disconnect", "POST", { account_id: accountId })
       .then(function (status) {
         state.status = status;
-        state.authPending = false;
-        state.authURL = "";
-        showToast("Unlinked Spotify.", "ok");
+        if (!status || !status.connected) {
+          state.authPending = false;
+          state.authURL = "";
+        }
+        showToast("Unlinked " + (label || accountId || "Spotify account") + ".", "ok");
       })
       .catch(function (err) {
         showToast("Unlink failed: " + err.message, "err");
       })
       .finally(function () {
-        state.disconnecting = false;
+        state.disconnectingId = "";
+        render();
+      });
+  }
+
+  function setDefaultSpotifyAccount(accountId, label) {
+    state.settingDefaultId = accountId;
+    render();
+    apiJSON("/api/spotify/default-account", "POST", { account_id: accountId })
+      .then(function (status) {
+        state.status = status;
+        showToast("Set " + (label || accountId) + " as default account.", "ok");
+      })
+      .catch(function (err) {
+        showToast("Could not set default account: " + err.message, "err");
+      })
+      .finally(function () {
+        state.settingDefaultId = "";
         render();
       });
   }
@@ -245,9 +267,21 @@
       refreshStatusBtn.className = "btn-sm";
       refreshStatusBtn.textContent = "I\u2019ve Authorized \u2014 Refresh Status";
       refreshStatusBtn.addEventListener("click", function () {
-        loadSpotifyStatus();
+        loadSpotifyStatus(true);
       });
       refreshAuthRow.appendChild(refreshStatusBtn);
+      if (state.status && state.status.connected) {
+        var cancelAuthBtn = document.createElement("button");
+        cancelAuthBtn.type = "button";
+        cancelAuthBtn.className = "btn-sm";
+        cancelAuthBtn.textContent = "Cancel";
+        cancelAuthBtn.addEventListener("click", function () {
+          state.authPending = false;
+          state.authURL = "";
+          render();
+        });
+        refreshAuthRow.appendChild(cancelAuthBtn);
+      }
       authLinkBox.appendChild(refreshAuthRow);
 
       parent.appendChild(authLinkBox);
@@ -403,58 +437,149 @@
     }
 
     // Connected view
-    els.spotifyStatusPill.textContent = st.user_name ? ("Connected \u00b7 " + st.user_name) : "Connected";
+    var accounts = Array.isArray(st.accounts) && st.accounts.length > 0
+      ? st.accounts
+      : [{
+        id: st.active_account_id || "default",
+        user_name: st.user_name || "",
+        default: true,
+        token_persisted: !!st.token_persisted,
+        library_enabled: !!st.library_enabled,
+        history_enabled: !!st.history_enabled
+      }];
+
+    if (accounts.length > 1) {
+      els.spotifyStatusPill.textContent = accounts.length + " Accounts Connected";
+    } else {
+      var singleName = accounts[0].user_name || accounts[0].id;
+      els.spotifyStatusPill.textContent = singleName ? ("Connected \u00b7 " + singleName) : "Connected";
+    }
     els.spotifyStatusPill.className = "pill spotify";
 
     var dl = document.createElement("dl");
     dl.className = "account-meta";
-    addMetaItem(dl, "Account", st.user_name || "Connected Spotify user", false);
     addMetaItem(dl, "Auth Mode", st.auth_mode === "secret" ? "Client Secret" : "PKCE", false);
-    addMetaItem(dl, "Token Storage", st.token_persisted ? "Persisted to disk" : "In memory only", false);
-    addMetaItem(dl, "Library Access", st.library_enabled ? "Enabled" : "Reconnect required", false);
-    addMetaItem(dl, "Recents & Top Tracks", st.history_enabled ? "Enabled" : "Reconnect required", false);
     if (st.redirect_uri) {
       addMetaItem(dl, "Redirect URI", st.redirect_uri, true);
     }
     container.appendChild(dl);
 
-    if (!st.library_enabled || !st.history_enabled) {
+    var anyMissingScopes = false;
+    var list = document.createElement("div");
+    list.className = "spotify-accounts-list";
+
+    accounts.forEach(function (acct) {
+      var label = acct.user_name || acct.id || "Spotify user";
+      var row = document.createElement("div");
+      row.className = "spotify-account-row";
+
+      var info = document.createElement("div");
+      info.className = "spotify-account-info";
+
+      var nameEl = document.createElement("div");
+      nameEl.className = "spotify-account-name";
+      nameEl.textContent = label;
+      info.appendChild(nameEl);
+
+      if (acct.user_name && acct.id && acct.user_name !== acct.id) {
+        var idEl = document.createElement("div");
+        idEl.className = "spotify-account-id";
+        idEl.textContent = acct.id;
+        info.appendChild(idEl);
+      }
+
+      var badges = document.createElement("div");
+      badges.className = "spotify-account-badges";
+
+      if (acct.default) {
+        var defPill = document.createElement("span");
+        defPill.className = "pill spotify";
+        defPill.textContent = "Default";
+        badges.appendChild(defPill);
+      }
+
+      if (!acct.token_persisted) {
+        var memPill = document.createElement("span");
+        memPill.className = "pill paused";
+        memPill.textContent = "In Memory Only";
+        badges.appendChild(memPill);
+      }
+
+      if (!acct.library_enabled || !acct.history_enabled) {
+        anyMissingScopes = true;
+        var reauthPill = document.createElement("span");
+        reauthPill.className = "pill paused";
+        reauthPill.textContent = "Reconnect Needed";
+        badges.appendChild(reauthPill);
+      } else {
+        var readyPill = document.createElement("span");
+        readyPill.className = "pill muted";
+        readyPill.textContent = "Ready";
+        badges.appendChild(readyPill);
+      }
+
+      info.appendChild(badges);
+      row.appendChild(info);
+
+      var rowActions = document.createElement("div");
+      rowActions.className = "spotify-account-actions";
+
+      if (!acct.default) {
+        var isSetting = state.settingDefaultId === acct.id;
+        var setDefBtn = document.createElement("button");
+        setDefBtn.type = "button";
+        setDefBtn.className = "btn-sm";
+        setDefBtn.textContent = isSetting ? "Setting\u2026" : "Set Default";
+        setDefBtn.disabled = !!state.settingDefaultId || !!state.disconnectingId;
+        setDefBtn.addEventListener("click", function () {
+          setDefaultSpotifyAccount(acct.id, label);
+        });
+        rowActions.appendChild(setDefBtn);
+      }
+
+      var isUnlinking = state.disconnectingId === acct.id;
+      var unlinkBtn = document.createElement("button");
+      unlinkBtn.type = "button";
+      unlinkBtn.className = "btn-sm btn-danger";
+      unlinkBtn.textContent = isUnlinking ? "Unlinking\u2026" : "Unlink";
+      unlinkBtn.disabled = !!state.disconnectingId || !!state.settingDefaultId;
+      unlinkBtn.addEventListener("click", function () {
+        unlinkSpotifyAccount(acct.id, label);
+      });
+      rowActions.appendChild(unlinkBtn);
+
+      row.appendChild(rowActions);
+      list.appendChild(row);
+    });
+    container.appendChild(list);
+
+    if (anyMissingScopes) {
       var notice = document.createElement("div");
       notice.className = "account-notice";
-      notice.textContent = "Your current Spotify login is missing permissions for newer features. Reconnect Spotify below to enable Liked Songs, Saved Albums, Recently Played, and Top Tracks.";
+      notice.textContent = "One or more Spotify accounts are missing permissions for newer features. Re-authorize that account below to enable Liked Songs, Saved Albums, and Recently Played.";
       container.appendChild(notice);
     }
 
     var actions = document.createElement("div");
     actions.className = "account-actions";
 
-    var reconnectBtn = document.createElement("button");
-    reconnectBtn.type = "button";
-    reconnectBtn.className = "btn-primary";
-    reconnectBtn.textContent = "Reconnect Spotify";
-    reconnectBtn.addEventListener("click", function () {
-      startSpotifyConnect(reconnectBtn, true);
+    var addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn-primary";
+    addBtn.textContent = "Add / Reconnect Account";
+    addBtn.addEventListener("click", function () {
+      startSpotifyConnect(addBtn, true);
     });
 
-    var copyReconnectBtn = document.createElement("button");
-    copyReconnectBtn.type = "button";
-    copyReconnectBtn.textContent = "Copy Reconnect Link";
-    copyReconnectBtn.addEventListener("click", function () {
-      startSpotifyConnect(copyReconnectBtn, false);
+    var copyLinkBtn = document.createElement("button");
+    copyLinkBtn.type = "button";
+    copyLinkBtn.textContent = "Copy Login Link";
+    copyLinkBtn.addEventListener("click", function () {
+      startSpotifyConnect(copyLinkBtn, false);
     });
 
-    var unlinkBtn = document.createElement("button");
-    unlinkBtn.type = "button";
-    unlinkBtn.className = "btn-danger";
-    unlinkBtn.textContent = state.disconnecting ? "Unlinking\u2026" : "Unlink Spotify";
-    unlinkBtn.disabled = state.disconnecting;
-    unlinkBtn.addEventListener("click", function () {
-      unlinkSpotify();
-    });
-
-    actions.appendChild(reconnectBtn);
-    actions.appendChild(copyReconnectBtn);
-    actions.appendChild(unlinkBtn);
+    actions.appendChild(addBtn);
+    actions.appendChild(copyLinkBtn);
     container.appendChild(actions);
 
     if (state.authPending || state.authURL) {

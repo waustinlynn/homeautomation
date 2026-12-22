@@ -1,0 +1,18 @@
+[Unit]
+Description=Home Automation Bluetooth & PipeWire Bridge
+After=bluetooth.service dbus.service user@@BT_BRIDGE_UID@.service
+Wants=bluetooth.service user@@BT_BRIDGE_UID@.service
+
+[Service]
+Type=simple
+User=@BT_BRIDGE_USER@
+SupplementaryGroups=bluetooth audio
+Environment=XDG_RUNTIME_DIR=/run/user/@BT_BRIDGE_UID@
+Environment=PULSE_SERVER=unix:/run/user/@BT_BRIDGE_UID@/pulse/native
+Environment=BT_BRIDGE_SOCKET=/opt/homeautomation/run/bt-bridge.sock
+ExecStart=/usr/bin/python3 /opt/homeautomation/bt-bridge.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

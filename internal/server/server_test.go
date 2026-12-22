@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/waustinlynn/homeautomation/internal/bluetooth"
 	"github.com/waustinlynn/homeautomation/internal/sonos"
 	"github.com/waustinlynn/homeautomation/internal/spotify"
 )
@@ -33,6 +34,7 @@ type stubSonosService struct {
 	seekErr           error
 	playQueueErr      error
 	removeQueueErr    error
+	moveQueueErr      error
 	clearQueueErr     error
 	volumeErr         error
 	joinErr           error
@@ -44,12 +46,15 @@ type stubSonosService struct {
 	lastSpotifyURI   string
 	lastSpotifyTitle string
 	lastQueueOnly    bool
+	lastQueueNext    bool
 	lastShuffle      bool
 	lastTracks       []sonos.SpotifyTrack
 	lastAction       string
 	lastPlayMode     string
 	lastSeekMs       int64
 	lastQueuePos     int
+	lastMoveFrom     int
+	lastMoveTo       int
 	queueCleared     bool
 	lastVolume       int
 	lastCoordID      string
@@ -83,7 +88,20 @@ func (s *stubSonosService) PlaySpotifyTracks(_ context.Context, speakerID string
 	s.lastSpeakerID = speakerID
 	s.lastTracks = tracks
 	s.lastQueueOnly = queueOnly
+	s.lastQueueNext = false
 	s.lastShuffle = shuffle
+	if s.playTracksErr != nil {
+		return 0, s.playTracksErr
+	}
+	return len(tracks), nil
+}
+
+func (s *stubSonosService) EnqueueSpotifyTracksNext(_ context.Context, speakerID string, tracks []sonos.SpotifyTrack) (int, error) {
+	s.lastSpeakerID = speakerID
+	s.lastTracks = tracks
+	s.lastQueueOnly = true
+	s.lastQueueNext = true
+	s.lastShuffle = false
 	if s.playTracksErr != nil {
 		return 0, s.playTracksErr
 	}
@@ -123,6 +141,13 @@ func (s *stubSonosService) RemoveQueueTrack(_ context.Context, speakerID string,
 	s.lastSpeakerID = speakerID
 	s.lastQueuePos = position
 	return s.removeQueueErr
+}
+
+func (s *stubSonosService) MoveQueueTrack(_ context.Context, speakerID string, fromPos, toPos int) error {
+	s.lastSpeakerID = speakerID
+	s.lastMoveFrom = fromPos
+	s.lastMoveTo = toPos
+	return s.moveQueueErr
 }
 
 func (s *stubSonosService) ClearQueue(_ context.Context, speakerID string) error {
@@ -168,8 +193,6 @@ type stubSpotifyService struct {
 	albumsErr      error
 	recent         []spotify.Item
 	recentErr      error
-	topTracks      []spotify.Item
-	topTracksErr   error
 	playlistTracks []spotify.Item
 	playlistTrErr  error
 	albumTracks    []spotify.Item
@@ -180,24 +203,28 @@ type stubSpotifyService struct {
 	removeErr      error
 	searchRes      []spotify.Item
 	searchErr      error
+	disconnectErr  error
+	setDefaultErr  error
 
-	lastCode        string
-	lastState       string
-	lastCallbackURL string
-	lastTopRange    string
-	lastPlaylistID  string
-	lastAlbumID     string
-	lastSearchQ     string
-	lastSearchType  string
-	lastSavedURIs   []string
-	lastRemovedURIs []string
-	lastCheckedURIs []string
-	lastRecorded    spotify.Item
-	recordedCount   int
-	disconnected    bool
+	lastCode             string
+	lastState            string
+	lastCallbackURL      string
+	lastAccountID        string
+	lastDefaultAccountID string
+	lastPlaylistID       string
+	lastAlbumID          string
+	lastSearchQ          string
+	lastSearchType       string
+	lastSavedURIs        []string
+	lastRemovedURIs      []string
+	lastCheckedURIs      []string
+	lastRecorded         spotify.Item
+	recordedCount        int
+	disconnected         bool
 }
 
-func (s *stubSpotifyService) Status(_ context.Context) spotify.Status {
+func (s *stubSpotifyService) Status(_ context.Context, accountID string) spotify.Status {
+	s.lastAccountID = accountID
 	return s.status
 }
 
@@ -216,71 +243,96 @@ func (s *stubSpotifyService) CompleteFromURL(_ context.Context, rawURL string) (
 	return s.status, s.completeErr
 }
 
-func (s *stubSpotifyService) Disconnect() spotify.Status {
+func (s *stubSpotifyService) Disconnect(accountID string) (spotify.Status, error) {
+	s.lastAccountID = accountID
+	if s.disconnectErr != nil {
+		return spotify.Status{}, s.disconnectErr
+	}
 	s.disconnected = true
 	st := s.status
 	st.Connected = false
-	return st
+	return st, nil
 }
 
-func (s *stubSpotifyService) ListPlaylists(_ context.Context, _ bool) ([]spotify.Item, error) {
+func (s *stubSpotifyService) SetDefaultAccount(accountID string) (spotify.Status, error) {
+	s.lastDefaultAccountID = accountID
+	if s.setDefaultErr != nil {
+		return spotify.Status{}, s.setDefaultErr
+	}
+	st := s.status
+	st.DefaultAccountID = accountID
+	st.ActiveAccountID = accountID
+	return st, nil
+}
+
+func (s *stubSpotifyService) ListPlaylists(_ context.Context, accountID string, _ bool) ([]spotify.Item, error) {
+	s.lastAccountID = accountID
 	return s.playlists, s.playlistErr
 }
 
-func (s *stubSpotifyService) ListSavedTracks(_ context.Context, _ bool) ([]spotify.Item, error) {
+func (s *stubSpotifyService) ListSavedTracks(_ context.Context, accountID string, _ bool) ([]spotify.Item, error) {
+	s.lastAccountID = accountID
 	return s.tracks, s.tracksErr
 }
 
-func (s *stubSpotifyService) ListSavedAlbums(_ context.Context, _ bool) ([]spotify.Item, error) {
+func (s *stubSpotifyService) ListSavedAlbums(_ context.Context, accountID string, _ bool) ([]spotify.Item, error) {
+	s.lastAccountID = accountID
 	return s.albums, s.albumsErr
 }
 
-func (s *stubSpotifyService) ListRecentlyPlayed(_ context.Context, _ bool) ([]spotify.Item, error) {
+func (s *stubSpotifyService) ListRecentlyPlayed(_ context.Context, accountID string, _ bool) ([]spotify.Item, error) {
+	s.lastAccountID = accountID
 	return s.recent, s.recentErr
 }
 
-func (s *stubSpotifyService) RecordPlayed(item spotify.Item) {
+func (s *stubSpotifyService) RecordPlayed(accountID string, item spotify.Item) {
+	s.lastAccountID = accountID
 	s.lastRecorded = item
 	s.recordedCount++
 }
 
-func (s *stubSpotifyService) ListTopTracks(_ context.Context, timeRange string, _ bool) ([]spotify.Item, error) {
-	s.lastTopRange = timeRange
-	return s.topTracks, s.topTracksErr
-}
-
-func (s *stubSpotifyService) ListPlaylistTracks(_ context.Context, playlistID string) ([]spotify.Item, error) {
+func (s *stubSpotifyService) ListPlaylistTracks(_ context.Context, accountID, playlistID string) ([]spotify.Item, error) {
+	s.lastAccountID = accountID
 	s.lastPlaylistID = playlistID
 	return s.playlistTracks, s.playlistTrErr
 }
 
-func (s *stubSpotifyService) ListAlbumTracks(_ context.Context, albumID string) ([]spotify.Item, error) {
+func (s *stubSpotifyService) ListAlbumTracks(_ context.Context, accountID, albumID string) ([]spotify.Item, error) {
+	s.lastAccountID = accountID
 	s.lastAlbumID = albumID
 	return s.albumTracks, s.albumTrErr
 }
 
-func (s *stubSpotifyService) SaveToLibrary(_ context.Context, uris []string) ([]string, error) {
+func (s *stubSpotifyService) SaveToLibrary(_ context.Context, accountID string, uris []string) ([]string, error) {
+	s.lastAccountID = accountID
 	s.lastSavedURIs = uris
 	return uris, s.saveErr
 }
 
-func (s *stubSpotifyService) RemoveFromLibrary(_ context.Context, uris []string) ([]string, error) {
+func (s *stubSpotifyService) RemoveFromLibrary(_ context.Context, accountID string, uris []string) ([]string, error) {
+	s.lastAccountID = accountID
 	s.lastRemovedURIs = uris
 	return uris, s.removeErr
 }
 
-func (s *stubSpotifyService) CheckLibrary(_ context.Context, uris []string) (map[string]bool, error) {
+func (s *stubSpotifyService) CheckLibrary(_ context.Context, accountID string, uris []string) (map[string]bool, error) {
+	s.lastAccountID = accountID
 	s.lastCheckedURIs = uris
 	return s.savedMap, s.containsErr
 }
 
-func (s *stubSpotifyService) Search(_ context.Context, query, itemType string) ([]spotify.Item, error) {
+func (s *stubSpotifyService) Search(_ context.Context, accountID, query, itemType string) ([]spotify.Item, error) {
+	s.lastAccountID = accountID
 	s.lastSearchQ = query
 	s.lastSearchType = itemType
 	return s.searchRes, s.searchErr
 }
 
 func newTestHandlerWithServices(sonosSvc SonosService, spotifySvc SpotifyService) http.Handler {
+	return newTestHandlerWithAllServices(sonosSvc, spotifySvc, nil)
+}
+
+func newTestHandlerWithAllServices(sonosSvc SonosService, spotifySvc SpotifyService, btSvc BluetoothService) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	info := BuildInfo{
 		Version:   "v0.1.0",
@@ -288,7 +340,11 @@ func newTestHandlerWithServices(sonosSvc SonosService, spotifySvc SpotifyService
 		StartedAt: time.Now().Add(-5 * time.Second),
 		Hostname:  "pi5-test",
 	}
-	return NewHandler(info, sonosSvc, spotifySvc, logger)
+	return NewHandler(info, sonosSvc, spotifySvc, btSvc, logger)
+}
+
+func newTestHandlerWithBluetooth(btSvc BluetoothService) http.Handler {
+	return newTestHandlerWithAllServices(nil, nil, btSvc)
 }
 
 func newTestHandlerWithSonos(svc SonosService) http.Handler {
@@ -314,18 +370,47 @@ func TestGetIndex(t *testing.T) {
 		t.Fatalf("expected text/html content type, got %q", ct)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"Home Automation", "Music", "System", `href="/system"`, "Sonos Speakers", "Spotify", "spotify-target-select", "Sonos Stations", "/static/app.js"} {
+	for _, want := range []string{"Sound · Home Automation", "Home Automation", "Sound", "Music", "System", `href="/music"`, `href="/system"`, "Sonos Speakers", "Bluetooth Speakers", "/static/app.js", "/static/bluetooth.js"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected body to contain %q", want)
 		}
 	}
-	if strings.Contains(body, "System Info") {
-		t.Errorf("did not expect Music page body to contain %q", "System Info")
+	for _, unwant := range []string{`id="spotify-card"`, "Sonos Stations", "System Info"} {
+		if strings.Contains(body, unwant) {
+			t.Errorf("did not expect Sound page body to contain %q", unwant)
+		}
 	}
 	npIdx := strings.Index(body, `id="sonos-now-playing"`)
 	groupsIdx := strings.Index(body, `id="groups-list"`)
 	if npIdx <= 0 || groupsIdx <= 0 || npIdx >= groupsIdx {
 		t.Errorf("expected sonos-now-playing (%d) to appear before groups-list (%d)", npIdx, groupsIdx)
+	}
+}
+
+func TestGetMusic(t *testing.T) {
+	h := newTestHandler()
+	req := httptest.NewRequest(http.MethodGet, "/music", nil)
+	rec := httptest.NewRecorder()
+
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d", rec.Code)
+	}
+	ct := rec.Header().Get("Content-Type")
+	if !strings.Contains(ct, "text/html") {
+		t.Fatalf("expected text/html content type, got %q", ct)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"Music · Home Automation", "Home Automation", "Sound", "Music", "System", `href="/"`, `href="/system"`, "Spotify", "spotify-account-select", "spotify-target-select", "Sonos Stations", `id="sonos-toast"`, "/static/app.js"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("expected body to contain %q", want)
+		}
+	}
+	for _, unwant := range []string{"Sonos Speakers", "Bluetooth Speakers", "/static/bluetooth.js", "System Info"} {
+		if strings.Contains(body, unwant) {
+			t.Errorf("did not expect Music page body to contain %q", unwant)
+		}
 	}
 }
 
@@ -344,7 +429,7 @@ func TestGetSystem(t *testing.T) {
 		t.Fatalf("expected text/html content type, got %q", ct)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"System", "Spotify Account", "System Info", "v0.1.0", "pi5-test", "abc1234", "/static/system.js"} {
+	for _, want := range []string{"Sound", "Music", "System", `href="/"`, `href="/music"`, "Spotify Accounts", "System Info", "v0.1.0", "pi5-test", "abc1234", "/static/system.js"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected body to contain %q", want)
 		}
@@ -357,8 +442,10 @@ func TestLegacyPageRedirects(t *testing.T) {
 		path string
 		want string
 	}{
-		{"/spotify", "/"},
-		{"/spotify?spotify=connected", "/?spotify=connected"},
+		{"/sound", "/"},
+		{"/sound?foo=1", "/?foo=1"},
+		{"/spotify", "/music"},
+		{"/spotify?spotify=connected", "/music?spotify=connected"},
 		{"/account", "/system"},
 	} {
 		rec := httptest.NewRecorder()
@@ -377,6 +464,7 @@ func TestStaticAssets(t *testing.T) {
 	}{
 		{"/static/style.css", "text/css"},
 		{"/static/app.js", "javascript"},
+		{"/static/bluetooth.js", "javascript"},
 		{"/static/system.js", "javascript"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
@@ -634,7 +722,6 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 		tracks:         []spotify.Item{{ID: "t1", Type: "track", URI: "spotify:track:T1", Name: "Liked Track"}},
 		albums:         []spotify.Item{{ID: "a1", Type: "album", URI: "spotify:album:A1", Name: "Saved Album"}},
 		recent:         []spotify.Item{{ID: "p1", Type: "playlist", URI: "spotify:playlist:P1", Name: "Recent Mix"}},
-		topTracks:      []spotify.Item{{ID: "top1", Type: "track", URI: "spotify:track:TOP1", Name: "Top Track"}},
 		playlistTracks: []spotify.Item{{ID: "pt1", Type: "track", URI: "spotify:track:PT1", Name: "Playlist Track"}},
 		albumTracks:    []spotify.Item{{ID: "at1", Type: "track", URI: "spotify:track:AT1", Name: "Album Track"}},
 		savedMap:       map[string]bool{"spotify:track:T1": true},
@@ -659,14 +746,14 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 	// GET callback success redirects
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/callback?code=c1&state=s1", nil))
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?spotify=connected" || spotSvc.lastCode != "c1" || spotSvc.lastState != "s1" {
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/music?spotify=connected" || spotSvc.lastCode != "c1" || spotSvc.lastState != "s1" {
 		t.Fatalf("GET callback failed: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
 	// GET callback with error redirects with spotify_error
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/callback?error=access_denied", nil))
-	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/?spotify_error=") {
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/music?spotify_error=") {
 		t.Fatalf("GET callback error redirect failed: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
 	}
 
@@ -697,7 +784,7 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 		t.Fatalf("GET albums failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// GET recent, top-tracks, playlists/{id}/tracks, albums/{id}/tracks
+	// GET recent, playlists/{id}/tracks, albums/{id}/tracks (top-tracks removed -> 404)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/recent", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"spotify:playlist:P1"`) {
@@ -706,8 +793,8 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/top-tracks?time_range=medium_term", nil))
-	if rec.Code != http.StatusOK || spotSvc.lastTopRange != "medium_term" || !strings.Contains(rec.Body.String(), `"spotify:track:TOP1"`) {
-		t.Fatalf("GET top-tracks failed: code=%d range=%q body=%s", rec.Code, spotSvc.lastTopRange, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed /api/spotify/top-tracks, got %d", rec.Code)
 	}
 
 	rec = httptest.NewRecorder()
@@ -761,12 +848,12 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 		t.Fatalf("GET search failed: code=%d q=%q type=%q", rec.Code, spotSvc.lastSearchQ, spotSvc.lastSearchType)
 	}
 
-	// POST play (play, queue, shuffle modes, plus invalid mode -> 400)
+	// POST play (play, queue, shuffle modes, plus invalid mode -> 400 and editorial fallback -> PlaySpotify)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
 		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:playlist:P1","title":"Mix","subtitle":"Austin · 12 tracks","image_url":"https://img/p1.jpg","track_count":12,"mode":"play"}`)))
-	if rec.Code != http.StatusOK || sonosSvc.lastQueueOnly || sonosSvc.lastShuffle || sonosSvc.lastSpotifyURI != "spotify:playlist:P1" {
-		t.Fatalf("POST play failed: code=%d queueOnly=%v shuffle=%v", rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle)
+	if rec.Code != http.StatusOK || sonosSvc.lastQueueOnly || sonosSvc.lastShuffle || len(sonosSvc.lastTracks) != 1 || sonosSvc.lastTracks[0].URI != "spotify:track:PT1" {
+		t.Fatalf("POST play failed: code=%d queueOnly=%v shuffle=%v tracks=%+v", rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle, sonosSvc.lastTracks)
 	}
 	if spotSvc.recordedCount != 1 || spotSvc.lastRecorded.URI != "spotify:playlist:P1" || spotSvc.lastRecorded.Subtitle != "Austin · 12 tracks" || spotSvc.lastRecorded.ImageURL != "https://img/p1.jpg" || spotSvc.lastRecorded.TrackCount != 12 {
 		t.Fatalf("expected RecordPlayed called with metadata on play, count=%d recorded=%+v", spotSvc.recordedCount, spotSvc.lastRecorded)
@@ -774,9 +861,9 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
-		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:track:T1","title":"Song","mode":"queue"}`)))
-	if rec.Code != http.StatusOK || !sonosSvc.lastQueueOnly || sonosSvc.lastShuffle || sonosSvc.lastSpotifyURI != "spotify:track:T1" {
-		t.Fatalf("POST queue failed: code=%d queueOnly=%v shuffle=%v", rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle)
+		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:track:T1","title":"Song","subtitle":"Artist · Album","duration_ms":210000,"mode":"queue"}`)))
+	if rec.Code != http.StatusOK || !sonosSvc.lastQueueOnly || sonosSvc.lastShuffle || len(sonosSvc.lastTracks) != 1 || sonosSvc.lastTracks[0].URI != "spotify:track:T1" || sonosSvc.lastTracks[0].Artist != "Artist" || sonosSvc.lastTracks[0].Album != "Album" || sonosSvc.lastTracks[0].DurationMs != 210000 {
+		t.Fatalf("POST queue failed: code=%d queueOnly=%v shuffle=%v tracks=%+v", rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle, sonosSvc.lastTracks)
 	}
 	if spotSvc.recordedCount != 1 {
 		t.Fatalf("expected queue mode not to call RecordPlayed, count=%d", spotSvc.recordedCount)
@@ -785,11 +872,22 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
 		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:playlist:P1","title":"Mix","mode":"shuffle"}`)))
-	if rec.Code != http.StatusOK || sonosSvc.lastQueueOnly || !sonosSvc.lastShuffle {
+	if rec.Code != http.StatusOK || sonosSvc.lastQueueOnly || !sonosSvc.lastShuffle || len(sonosSvc.lastTracks) != 1 {
 		t.Fatalf("POST shuffle failed: code=%d queueOnly=%v shuffle=%v", rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle)
 	}
 	if spotSvc.recordedCount != 2 {
 		t.Fatalf("expected shuffle mode to call RecordPlayed, count=%d", spotSvc.recordedCount)
+	}
+
+	// Unexpandable playlist (e.g. 403 editorial) falls back to native PlaySpotify.
+	savedPL := spotSvc.playlistTracks
+	spotSvc.playlistTracks = nil
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:playlist:P37","title":"Editorial Mix","mode":"play"}`)))
+	spotSvc.playlistTracks = savedPL
+	if rec.Code != http.StatusOK || sonosSvc.lastSpotifyURI != "spotify:playlist:P37" {
+		t.Fatalf("expected native PlaySpotify fallback for unexpandable playlist, code=%d uri=%q", rec.Code, sonosSvc.lastSpotifyURI)
 	}
 
 	rec = httptest.NewRecorder()
@@ -820,17 +918,85 @@ func TestSpotifyAPIEndpoints(t *testing.T) {
 	// POST disconnect
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/disconnect", nil))
-	if rec.Code != http.StatusOK || !spotSvc.disconnected {
-		t.Fatalf("POST disconnect failed: code=%d", rec.Code)
+	if rec.Code != http.StatusOK || !spotSvc.disconnected || spotSvc.lastAccountID != "" {
+		t.Fatalf("POST disconnect failed: code=%d account=%q", rec.Code, spotSvc.lastAccountID)
+	}
+
+	// Multi-account forwarding via query param, X-Spotify-Account header, JSON account_id, callback redirect, and default-account
+	spotSvc.status.ActiveAccountID = "u2"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/spotify/callback?code=c3&state=s3", nil))
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/music?spotify=connected&spotify_account=u2" {
+		t.Fatalf("GET callback with ActiveAccountID failed: code=%d loc=%q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	reqStatus := httptest.NewRequest(http.MethodGet, "/api/spotify/status?account=u2", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqStatus)
+	if rec.Code != http.StatusOK || spotSvc.lastAccountID != "u2" {
+		t.Fatalf("GET status ?account=u2 failed: code=%d account=%q", rec.Code, spotSvc.lastAccountID)
+	}
+
+	reqPl := httptest.NewRequest(http.MethodGet, "/api/spotify/playlists", nil)
+	reqPl.Header.Set("X-Spotify-Account", "u2")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqPl)
+	if rec.Code != http.StatusOK || spotSvc.lastAccountID != "u2" {
+		t.Fatalf("GET playlists with X-Spotify-Account failed: code=%d account=%q", rec.Code, spotSvc.lastAccountID)
+	}
+
+	reqSearch := httptest.NewRequest(http.MethodGet, "/api/spotify/search?q=jazz&type=track", nil)
+	reqSearch.Header.Set("X-Spotify-Account", "u2")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, reqSearch)
+	if rec.Code != http.StatusOK || spotSvc.lastAccountID != "u2" {
+		t.Fatalf("GET search with X-Spotify-Account failed: code=%d account=%q", rec.Code, spotSvc.lastAccountID)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/spotify/library",
+		bytes.NewBufferString(`{"account_id":"u2","uris":["spotify:track:T1"]}`)))
+	if rec.Code != http.StatusOK || spotSvc.lastAccountID != "u2" {
+		t.Fatalf("PUT library with account_id failed: code=%d account=%q", rec.Code, spotSvc.lastAccountID)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
+		bytes.NewBufferString(`{"account_id":"u2","speaker_id":"RINCON_1","uri":"spotify:playlist:P1","title":"Mix","mode":"play"}`)))
+	if rec.Code != http.StatusOK || spotSvc.lastAccountID != "u2" {
+		t.Fatalf("POST play with account_id failed: code=%d account=%q", rec.Code, spotSvc.lastAccountID)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play-liked",
+		bytes.NewBufferString(`{"account_id":"u2","speaker_id":"RINCON_1","mode":"shuffle"}`)))
+	if rec.Code != http.StatusOK || spotSvc.lastAccountID != "u2" {
+		t.Fatalf("POST play-liked with account_id failed: code=%d account=%q", rec.Code, spotSvc.lastAccountID)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/default-account",
+		bytes.NewBufferString(`{"account_id":"u2"}`)))
+	if rec.Code != http.StatusOK || spotSvc.lastDefaultAccountID != "u2" || !strings.Contains(rec.Body.String(), `"default_account_id":"u2"`) {
+		t.Fatalf("POST default-account failed: code=%d def=%q body=%s", rec.Code, spotSvc.lastDefaultAccountID, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/disconnect",
+		bytes.NewBufferString(`{"account_id":"u2"}`)))
+	if rec.Code != http.StatusOK || spotSvc.lastAccountID != "u2" {
+		t.Fatalf("POST disconnect with account_id failed: code=%d account=%q", rec.Code, spotSvc.lastAccountID)
 	}
 }
 
 func TestSpotifyAPIErrorMapping(t *testing.T) {
 	spotSvc := &stubSpotifyService{
-		authErr:     spotify.ErrNotConfigured,
-		completeErr: spotify.ErrInvalidArgument,
-		playlistErr: spotify.ErrNotConnected,
-		searchErr:   &spotify.APIError{StatusCode: http.StatusTooManyRequests, Message: "rate limit"},
+		authErr:       spotify.ErrNotConfigured,
+		completeErr:   spotify.ErrInvalidArgument,
+		playlistErr:   spotify.ErrNotConnected,
+		searchErr:     &spotify.APIError{StatusCode: http.StatusTooManyRequests, Message: "rate limit"},
+		setDefaultErr: spotify.ErrAccountNotFound,
+		disconnectErr: spotify.ErrAccountNotFound,
 	}
 	h := newTestHandlerWithServices(&stubSonosService{}, spotSvc)
 
@@ -844,6 +1010,8 @@ func TestSpotifyAPIErrorMapping(t *testing.T) {
 		{http.MethodPost, "/api/spotify/complete", `{"code":"c","state":"bad"}`, http.StatusBadRequest},
 		{http.MethodGet, "/api/spotify/playlists", "", http.StatusUnauthorized},
 		{http.MethodGet, "/api/spotify/search?q=test", "", http.StatusTooManyRequests},
+		{http.MethodPost, "/api/spotify/default-account", `{"account_id":"missing"}`, http.StatusNotFound},
+		{http.MethodPost, "/api/spotify/disconnect", `{"account_id":"missing"}`, http.StatusNotFound},
 	}
 	for _, tc := range cases {
 		var rBody io.Reader
@@ -961,9 +1129,29 @@ func TestSonosSeekQueueAndShuffleIntoQueueRoutes(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sonos/queue/move", bytes.NewBufferString(`{"speaker_id":"RINCON_1","from_position":2}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when to_position missing on queue/move, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sonos/queue/move", bytes.NewBufferString(`{"speaker_id":"RINCON_1","from_position":3,"to_position":2}`)))
+	if rec.Code != http.StatusOK || sonosSvc.lastMoveFrom != 3 || sonosSvc.lastMoveTo != 2 {
+		t.Fatalf("POST queue/move failed: code=%d from=%d to=%d", rec.Code, sonosSvc.lastMoveFrom, sonosSvc.lastMoveTo)
+	}
+
+	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sonos/queue/clear", bytes.NewBufferString(`{"speaker_id":"RINCON_1"}`)))
 	if rec.Code != http.StatusOK || !sonosSvc.queueCleared {
 		t.Fatalf("POST queue/clear failed: code=%d cleared=%v", rec.Code, sonosSvc.queueCleared)
+	}
+
+	// POST /api/spotify/play with mode=queue-next
+	sonosSvc.lastTracks = nil
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
+		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:album:A1","title":"Album","mode":"queue-next"}`)))
+	if rec.Code != http.StatusOK || !sonosSvc.lastQueueNext || len(sonosSvc.lastTracks) != 1 || sonosSvc.lastTracks[0].URI != "spotify:track:AT1" {
+		t.Fatalf("POST queue-next failed: code=%d next=%v tracks=%+v body=%s", rec.Code, sonosSvc.lastQueueNext, sonosSvc.lastTracks, rec.Body.String())
 	}
 
 	// POST /api/spotify/play with mode=queue-shuffle (playlist)
@@ -988,8 +1176,8 @@ func TestSonosSeekQueueAndShuffleIntoQueueRoutes(t *testing.T) {
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/spotify/play",
 		bytes.NewBufferString(`{"speaker_id":"RINCON_1","uri":"spotify:track:TR9","title":"Single","mode":"queue-shuffle"}`)))
-	if rec.Code != http.StatusOK || sonosSvc.lastSpotifyURI != "spotify:track:TR9" || !strings.Contains(rec.Body.String(), `"count":1`) {
-		t.Fatalf("POST queue-shuffle track failed: code=%d uri=%q body=%s", rec.Code, sonosSvc.lastSpotifyURI, rec.Body.String())
+	if rec.Code != http.StatusOK || len(sonosSvc.lastTracks) != 1 || sonosSvc.lastTracks[0].URI != "spotify:track:TR9" || !strings.Contains(rec.Body.String(), `"count":1`) {
+		t.Fatalf("POST queue-shuffle track failed: code=%d tracks=%+v body=%s", rec.Code, sonosSvc.lastTracks, rec.Body.String())
 	}
 
 	// POST /api/spotify/play with mode=queue-shuffle when playlist has 0 playable tracks -> 400
@@ -1011,5 +1199,164 @@ func TestSonosSeekQueueAndShuffleIntoQueueRoutes(t *testing.T) {
 	if rec.Code != http.StatusOK || !sonosSvc.lastQueueOnly || sonosSvc.lastShuffle || len(sonosSvc.lastTracks) != 2 || !strings.Contains(rec.Body.String(), `"count":2`) {
 		t.Fatalf("POST play-liked queue-shuffle failed: code=%d queueOnly=%v shuffle=%v tracks=%+v body=%s",
 			rec.Code, sonosSvc.lastQueueOnly, sonosSvc.lastShuffle, sonosSvc.lastTracks, rec.Body.String())
+	}
+}
+
+type stubBluetoothService struct {
+	state bluetooth.State
+	err   error
+
+	lastAction    string
+	lastAdapterID string
+	lastDuration  int
+	lastPowered   bool
+	lastAddress   string
+	lastConnect   bool
+	lastVolume    *int
+	lastMuted     *bool
+}
+
+func (s *stubBluetoothService) GetState(_ context.Context) (bluetooth.State, error) {
+	return s.state, s.err
+}
+
+func (s *stubBluetoothService) Scan(_ context.Context, action, adapterID string, durationSec int) (bluetooth.State, error) {
+	s.lastAction = action
+	s.lastAdapterID = adapterID
+	s.lastDuration = durationSec
+	return s.state, s.err
+}
+
+func (s *stubBluetoothService) SetAdapterPower(_ context.Context, adapterID string, powered bool) (bluetooth.State, error) {
+	s.lastAdapterID = adapterID
+	s.lastPowered = powered
+	return s.state, s.err
+}
+
+func (s *stubBluetoothService) Pair(_ context.Context, address, adapterID string, connect bool) (bluetooth.State, error) {
+	s.lastAddress = address
+	s.lastAdapterID = adapterID
+	s.lastConnect = connect
+	return s.state, s.err
+}
+
+func (s *stubBluetoothService) Connect(_ context.Context, address, adapterID string) (bluetooth.State, error) {
+	s.lastAddress = address
+	s.lastAdapterID = adapterID
+	return s.state, s.err
+}
+
+func (s *stubBluetoothService) Disconnect(_ context.Context, address, adapterID string) (bluetooth.State, error) {
+	s.lastAddress = address
+	s.lastAdapterID = adapterID
+	return s.state, s.err
+}
+
+func (s *stubBluetoothService) Remove(_ context.Context, address, adapterID string) (bluetooth.State, error) {
+	s.lastAddress = address
+	s.lastAdapterID = adapterID
+	return s.state, s.err
+}
+
+func (s *stubBluetoothService) SetVolume(_ context.Context, address string, volume *int, muted *bool) (bluetooth.State, error) {
+	s.lastAddress = address
+	s.lastVolume = volume
+	s.lastMuted = muted
+	return s.state, s.err
+}
+
+func TestBluetoothAPIEndpointsAndErrors(t *testing.T) {
+	// nil service gracefully degrades GET /api/bluetooth/state to 200 Available:false,
+	// and mutations return 503.
+	hNil := newTestHandlerWithBluetooth(nil)
+	rec := httptest.NewRecorder()
+	hNil.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/bluetooth/state", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"available":false`) {
+		t.Fatalf("nil GET state got code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	hNil.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bluetooth/scan", bytes.NewBufferString(`{"action":"start"}`)))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil POST scan got %d, want 503", rec.Code)
+	}
+
+	vol := 55
+	btSvc := &stubBluetoothService{
+		state: bluetooth.State{
+			Available:    true,
+			AudioBackend: "pipewire",
+			Adapters:     []bluetooth.Adapter{{ID: "hci0", Powered: true}},
+			Devices:      []bluetooth.Device{{Address: "AA:BB:CC:DD:EE:FF", Name: "Speaker", Connected: true, Volume: &vol}},
+		},
+	}
+	h := newTestHandlerWithBluetooth(btSvc)
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/bluetooth/state", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"available":true`) {
+		t.Fatalf("GET state failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bluetooth/scan", bytes.NewBufferString(`{"action":"start","adapter_id":"hci0","duration_seconds":20}`)))
+	if rec.Code != http.StatusOK || btSvc.lastAction != "start" || btSvc.lastAdapterID != "hci0" || btSvc.lastDuration != 20 {
+		t.Fatalf("POST scan failed: code=%d svc=%+v", rec.Code, btSvc)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bluetooth/adapter/power", bytes.NewBufferString(`{"adapter_id":"hci0"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST adapter/power missing powered expected 400, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bluetooth/adapter/power", bytes.NewBufferString(`{"adapter_id":"hci0","powered":false}`)))
+	if rec.Code != http.StatusOK || btSvc.lastPowered {
+		t.Fatalf("POST adapter/power failed: code=%d powered=%v", rec.Code, btSvc.lastPowered)
+	}
+
+	// Default connect=true when omitted
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bluetooth/pair", bytes.NewBufferString(`{"address":"AA:BB:CC:DD:EE:FF"}`)))
+	if rec.Code != http.StatusOK || btSvc.lastAddress != "AA:BB:CC:DD:EE:FF" || !btSvc.lastConnect {
+		t.Fatalf("POST pair failed: code=%d addr=%q connect=%v", rec.Code, btSvc.lastAddress, btSvc.lastConnect)
+	}
+
+	for _, ep := range []string{"/api/bluetooth/connect", "/api/bluetooth/disconnect", "/api/bluetooth/remove"} {
+		btSvc.lastAddress = ""
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, ep, bytes.NewBufferString(`{"address":"AA:BB:CC:DD:EE:FF","adapter_id":"hci1"}`)))
+		if rec.Code != http.StatusOK || btSvc.lastAddress != "AA:BB:CC:DD:EE:FF" || btSvc.lastAdapterID != "hci1" {
+			t.Fatalf("POST %s failed: code=%d addr=%q adapter=%q", ep, rec.Code, btSvc.lastAddress, btSvc.lastAdapterID)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bluetooth/volume", bytes.NewBufferString(`{"address":"AA:BB:CC:DD:EE:FF"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST volume empty expected 400, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bluetooth/volume", bytes.NewBufferString(`{"address":"AA:BB:CC:DD:EE:FF","volume":70,"muted":false}`)))
+	if rec.Code != http.StatusOK || btSvc.lastVolume == nil || *btSvc.lastVolume != 70 || btSvc.lastMuted == nil || *btSvc.lastMuted {
+		t.Fatalf("POST volume failed: code=%d vol=%v muted=%v", rec.Code, btSvc.lastVolume, btSvc.lastMuted)
+	}
+
+	// Error mappings
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{bluetooth.ErrInvalidArgument, http.StatusBadRequest},
+		{bluetooth.ErrDeviceNotFound, http.StatusNotFound},
+		{bluetooth.ErrAdapterNotFound, http.StatusNotFound},
+		{bluetooth.ErrUnavailable, http.StatusServiceUnavailable},
+		{errors.New("boom"), http.StatusBadGateway},
+	} {
+		btSvc.err = tc.err
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/bluetooth/connect", bytes.NewBufferString(`{"address":"AA:BB:CC:DD:EE:FF"}`)))
+		if rec.Code != tc.want {
+			t.Fatalf("error %v mapped to %d, want %d", tc.err, rec.Code, tc.want)
+		}
 	}
 }

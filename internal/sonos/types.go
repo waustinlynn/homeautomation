@@ -84,6 +84,8 @@ type Group struct {
 	CurrentURI      string        `json:"current_uri,omitempty"`
 	PlayMode        string        `json:"play_mode,omitempty"`
 	CurrentTrack    *CurrentTrack `json:"current_track,omitempty"`
+	QueueManaged    bool          `json:"queue_managed,omitempty"`
+	QueueVersion    uint64        `json:"queue_version,omitempty"`
 }
 
 // QueueItem describes a single entry in a Sonos speaker's Q:0 playback queue.
@@ -99,12 +101,17 @@ type QueueItem struct {
 	DurationMs  int64  `json:"duration_ms,omitempty"`
 }
 
-// Queue represents the current Sonos Q:0 playback queue for a group coordinator.
+// Queue represents the playback queue for a group coordinator.
 type Queue struct {
 	CoordinatorID   string      `json:"coordinator_id"`
+	Managed         bool        `json:"managed"`
 	CurrentPosition int         `json:"current_position"`
 	Total           int         `json:"total"`
 	Items           []QueueItem `json:"items"`
+	History         []QueueItem `json:"history,omitempty"`
+	Shuffle         bool        `json:"shuffle,omitempty"`
+	Repeat          string      `json:"repeat,omitempty"`
+	Version         uint64      `json:"version,omitempty"`
 }
 
 // State represents the current Sonos topology and playback/volume state.
@@ -127,8 +134,12 @@ type Station struct {
 	AlbumArtURI string `json:"album_art_uri,omitempty"`
 }
 
-// SpotifyTrack represents a Spotify track URI and display title for batch queueing.
+// SpotifyTrack represents a Spotify track URI and display metadata for queueing.
 type SpotifyTrack struct {
-	URI   string
-	Title string
+	URI         string
+	Title       string
+	Artist      string
+	Album       string
+	AlbumArtURI string
+	DurationMs  int64
 }

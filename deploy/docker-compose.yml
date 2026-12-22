@@ -7,11 +7,13 @@ services:
     environment:
       - PORT=80
       - SPOTIFY_TOKEN_FILE=/data/spotify-token.json
+      - BT_BRIDGE_SOCKET=/run/homeautomation/bt-bridge.sock
     env_file:
       - path: .env
         required: false
     volumes:
       - ./data:/data
+      - ./run:/run/homeautomation
     read_only: true
     cap_drop:
       - ALL

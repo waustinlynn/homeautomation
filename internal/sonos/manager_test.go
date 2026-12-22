@@ -224,26 +224,41 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 		}
 		_ = xml.Unmarshal(body, &env)
 		sp.actions = append(sp.actions, "RemoveTrackFromQueue:"+env.Body.Req.ObjectID)
-		kept := sp.queueItems[:0]
-		for _, it := range sp.queueItems {
-			if it.id != env.Body.Req.ObjectID {
-				kept = append(kept, it)
+		kept := make([]fakeBrowseItem, 0, len(sp.queueItems))
+		removedIdx := -1
+		for idx, it := range sp.queueItems {
+			if it.id == env.Body.Req.ObjectID {
+				removedIdx = idx + 1
+				continue
 			}
+			kept = append(kept, it)
+		}
+		for i := range kept {
+			kept[i].id = fmt.Sprintf("Q:0/%d", i+1)
 		}
 		sp.queueItems = kept
+		if removedIdx > 0 && removedIdx < sp.posTrack {
+			sp.posTrack--
+		}
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "RemoveTrackFromQueue", "")
 
 	case strings.Contains(soapAction, "#AddURIToQueue"):
 		var env struct {
 			Body struct {
 				Req struct {
-					URI string `xml:"EnqueuedURI"`
+					URI  string `xml:"EnqueuedURI"`
+					Meta string `xml:"EnqueuedURIMetaData"`
 				} `xml:"AddURIToQueue"`
 			} `xml:"Body"`
 		}
 		_ = xml.Unmarshal(body, &env)
 		sp.actions = append(sp.actions, "AddURIToQueue:"+env.Body.Req.URI)
 		sp.queue = append(sp.queue, env.Body.Req.URI)
+		sp.queueItems = append(sp.queueItems, fakeBrowseItem{
+			id:    fmt.Sprintf("Q:0/%d", len(sp.queueItems)+1),
+			title: env.Body.Req.URI,
+			uri:   env.Body.Req.URI,
+		})
 		added := 1
 		if strings.HasPrefix(env.Body.Req.URI, "x-rincon-cpcontainer:") {
 			added = 5
@@ -413,8 +428,10 @@ func newTestManager(lan *fakeSonosLAN) *Manager {
 		DiscoverFunc: func(ctx context.Context) ([]string, error) {
 			return lan.addrs(), nil
 		},
-		SettleDelay: -1,
-		Logger:      logger,
+		SettleDelay:        -1,
+		QueueDebounceDelay: -1,
+		QueuePollInterval:  -1,
+		Logger:             logger,
 	})
 }
 
@@ -652,6 +669,21 @@ func TestManager_PlayModeAndShuffle(t *testing.T) {
 		t.Fatalf("expected SetPlayMode:SHUFFLE, Seek:TRACK_NR, and Play, got %v", livingActions)
 	}
 
+	// PlaySpotify with shuffle=false clears sticky SHUFFLE_NOREPEAT on native Sonos path.
+	lan.mu.Lock()
+	lan.speakers["RINCON_LIVING01400"].actions = nil
+	lan.speakers["RINCON_LIVING01400"].playMode = "SHUFFLE_NOREPEAT"
+	lan.mu.Unlock()
+	if err := mgr.PlaySpotify(ctx, "RINCON_KITCHEN01400", "spotify:playlist:PLNORM", "Normal Mix", false, false); err != nil {
+		t.Fatalf("PlaySpotify unshuffle failed: %v", err)
+	}
+	lan.mu.Lock()
+	livingActions = slices.Clone(lan.speakers["RINCON_LIVING01400"].actions)
+	lan.mu.Unlock()
+	if !slices.Contains(livingActions, "SetPlayMode:NORMAL") {
+		t.Fatalf("expected PlaySpotify(shuffle=false) to clear sticky SHUFFLE_NOREPEAT, got %v", livingActions)
+	}
+
 	// PlaySpotifyTracks validates URIs up front without clearing the queue on error.
 	if _, err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", nil, false, true); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("expected ErrInvalidArgument for empty tracks, got %v", err)
@@ -666,7 +698,7 @@ func TestManager_PlayModeAndShuffle(t *testing.T) {
 		t.Fatalf("expected no actions on Office after invalid PlaySpotifyTracks, got %v", officeBefore)
 	}
 
-	// PlaySpotifyTracks enqueues multiple tracks and sets SHUFFLE_NOREPEAT when NORMAL was active.
+	// PlaySpotifyTracks routes through Go-owned queue (keeps Sonos PlayMode at NORMAL and enqueues sliding window).
 	tracks := []SpotifyTrack{
 		{URI: "spotify:track:TR1", Title: "Song 1"},
 		{URI: "spotify:track:TR2", Title: "Song 2"},
@@ -677,19 +709,15 @@ func TestManager_PlayModeAndShuffle(t *testing.T) {
 		t.Fatalf("PlaySpotifyTracks failed: added=%d err=%v", added, err)
 	}
 	lan.mu.Lock()
-	officeActions := slices.Clone(lan.speakers["RINCON_OFFICE01400"].actions)
+	officeModeAfter := lan.speakers["RINCON_OFFICE01400"].playMode
+	officeQueueLen := len(lan.speakers["RINCON_OFFICE01400"].queueItems)
 	lan.mu.Unlock()
-	want := []string{
-		"RemoveAllTracksFromQueue",
-		"AddURIToQueue:x-sonos-spotify:spotify%3atrack%3aTR1?sid=9&flags=8224&sn=0",
-		"AddURIToQueue:x-sonos-spotify:spotify%3atrack%3aTR2?sid=9&flags=8224&sn=0",
-		"AddURIToQueue:x-sonos-spotify:spotify%3atrack%3aTR3?sid=9&flags=8224&sn=0",
-		"SetAVTransportURI:x-rincon-queue:RINCON_OFFICE01400#0",
-		"SetPlayMode:SHUFFLE_NOREPEAT",
-		"Play",
+	if officeModeAfter != "NORMAL" || officeQueueLen != 3 {
+		t.Fatalf("expected Sonos PlayMode=NORMAL and 3 tracks enqueued, got mode=%q len=%d", officeModeAfter, officeQueueLen)
 	}
-	if !slices.Equal(officeActions, want) {
-		t.Fatalf("unexpected PlaySpotifyTracks actions:\ngot:  %v\nwant: %v", officeActions, want)
+	q, err := mgr.GetQueue(ctx, "RINCON_OFFICE01400")
+	if err != nil || !q.Managed || !q.Shuffle || q.Total != 3 {
+		t.Fatalf("expected managed shuffled Go queue with 3 tracks, got %+v err=%v", q, err)
 	}
 }
 
@@ -799,13 +827,153 @@ func TestManager_CurrentTrackSeekAndQueueOperations(t *testing.T) {
 		t.Fatalf("unexpected coordinator actions:\ngot:  %v\nwant: %v", livingActions, wantActions)
 	}
 
-	// PlaySpotifyTracks supports up to 50 tracks per batch.
+	// PlaySpotifyTracks supports large batches (over the old 50-track limit).
 	batch := make([]SpotifyTrack, 55)
 	for i := range batch {
 		batch[i] = SpotifyTrack{URI: fmt.Sprintf("spotify:track:T%02d", i), Title: fmt.Sprintf("Song %d", i)}
 	}
 	count, err := mgr.PlaySpotifyTracks(ctx, "RINCON_OFFICE01400", batch, true, false)
-	if err != nil || count != 50 {
-		t.Fatalf("expected 50 tracks enqueued, got count=%d err=%v", count, err)
+	if err != nil || count != 55 {
+		t.Fatalf("expected 55 tracks enqueued, got count=%d err=%v", count, err)
+	}
+}
+
+func TestManager_ManagedQueueLifecycle(t *testing.T) {
+	lan := newFakeSonosLAN(t)
+	mgr := newTestManager(lan)
+	defer mgr.Close()
+	ctx := context.Background()
+
+	// Play 8 tracks (album 1): only sliding window (5 tracks: 1 current + 4 lookahead) hits Sonos Q:0, PlayMode stays NORMAL.
+	album1 := make([]SpotifyTrack, 8)
+	for i := range album1 {
+		album1[i] = SpotifyTrack{
+			URI:        fmt.Sprintf("spotify:track:A%d", i+1),
+			Title:      fmt.Sprintf("Album 1 Track %d", i+1),
+			Artist:     "Artist 1",
+			Album:      "Album 1",
+			DurationMs: 180000,
+		}
+	}
+	added, err := mgr.PlaySpotifyTracks(ctx, "RINCON_KITCHEN01400", album1, false, false)
+	if err != nil || added != 8 {
+		t.Fatalf("PlaySpotifyTracks album1 failed: added=%d err=%v", added, err)
+	}
+
+	lan.mu.Lock()
+	living := lan.speakers["RINCON_LIVING01400"]
+	if len(living.queueItems) != 5 {
+		t.Fatalf("expected 5 tracks in Sonos Q:0 sliding window, got %d", len(living.queueItems))
+	}
+	if living.playMode != "NORMAL" {
+		t.Fatalf("expected Sonos playMode NORMAL, got %q", living.playMode)
+	}
+	// Simulate speaker currently playing track 1.
+	living.posTrack = 1
+	living.posTrackURI = living.queueItems[0].uri
+	lan.mu.Unlock()
+
+	// Queue album 2 in order -> exact sequential order in Go queue.
+	album2 := []SpotifyTrack{
+		{URI: "spotify:track:B1", Title: "Album 2 Track 1", Artist: "Artist 2"},
+		{URI: "spotify:track:B2", Title: "Album 2 Track 2", Artist: "Artist 2"},
+	}
+	if _, err := mgr.PlaySpotifyTracks(ctx, "RINCON_KITCHEN01400", album2, true, false); err != nil {
+		t.Fatalf("PlaySpotifyTracks queue album2 failed: %v", err)
+	}
+	q, err := mgr.GetQueue(ctx, "RINCON_KITCHEN01400")
+	if err != nil {
+		t.Fatalf("GetQueue failed: %v", err)
+	}
+	if !q.Managed || q.Total != 10 || q.Items[0].SpotifyURI != "spotify:track:A1" || q.Items[8].SpotifyURI != "spotify:track:B1" || q.Items[9].SpotifyURI != "spotify:track:B2" {
+		t.Fatalf("unexpected managed queue after appending album2: %+v", q)
+	}
+
+	// Simulate Sonos advancing to track 2 (A2) and poll via GetState -> A1 pops to History.
+	lan.mu.Lock()
+	living.posTrack = 2
+	living.posTrackURI = living.queueItems[1].uri
+	lan.mu.Unlock()
+
+	st, err := mgr.GetState(ctx, false)
+	if err != nil {
+		t.Fatalf("GetState failed: %v", err)
+	}
+	var livingGrp Group
+	for _, g := range st.Groups {
+		if g.CoordinatorID == "RINCON_LIVING01400" {
+			livingGrp = g
+		}
+	}
+	if !livingGrp.QueueManaged || livingGrp.CurrentTrack == nil || livingGrp.CurrentTrack.SpotifyURI != "spotify:track:A2" {
+		t.Fatalf("expected CurrentTrack A2 after advance, got %+v", livingGrp)
+	}
+
+	q, err = mgr.GetQueue(ctx, "RINCON_LIVING01400")
+	if err != nil {
+		t.Fatalf("GetQueue after advance failed: %v", err)
+	}
+	if q.Total != 9 || q.CurrentPosition != 1 || q.Items[0].SpotifyURI != "spotify:track:A2" || len(q.History) != 1 || q.History[0].SpotifyURI != "spotify:track:A1" {
+		t.Fatalf("expected A1 popped to History and A2 at pos 1, got %+v", q)
+	}
+
+	// SetPlayMode SHUFFLE_NOREPEAT shuffles Go queue while keeping Sonos playMode at NORMAL.
+	if err := mgr.SetPlayMode(ctx, "RINCON_LIVING01400", "SHUFFLE_NOREPEAT"); err != nil {
+		t.Fatalf("SetPlayMode failed: %v", err)
+	}
+	lan.mu.Lock()
+	sonosMode := lan.speakers["RINCON_LIVING01400"].playMode
+	lan.mu.Unlock()
+	if sonosMode != "NORMAL" {
+		t.Fatalf("expected Sonos playMode to remain NORMAL when Go owns shuffle, got %q", sonosMode)
+	}
+	st, _ = mgr.GetState(ctx, false)
+	for _, g := range st.Groups {
+		if g.CoordinatorID == "RINCON_LIVING01400" && g.PlayMode != "SHUFFLE_NOREPEAT" {
+			t.Fatalf("expected Group.PlayMode SHUFFLE_NOREPEAT from Go queue, got %q", g.PlayMode)
+		}
+	}
+
+	// Turn shuffle off -> restores unshuffled order; test Play Next, Move, Remove, Next, Previous, Clear.
+	if err := mgr.SetPlayMode(ctx, "RINCON_LIVING01400", "NORMAL"); err != nil {
+		t.Fatalf("SetPlayMode NORMAL failed: %v", err)
+	}
+	if _, err := mgr.EnqueueSpotifyTracksNext(ctx, "RINCON_LIVING01400", []SpotifyTrack{{URI: "spotify:track:NEXT", Title: "Play Next"}}); err != nil {
+		t.Fatalf("EnqueueSpotifyTracksNext failed: %v", err)
+	}
+	q, _ = mgr.GetQueue(ctx, "RINCON_LIVING01400")
+	if q.Items[1].SpotifyURI != "spotify:track:NEXT" {
+		t.Fatalf("expected NEXT at pos 2, got %+v", q.Items[1])
+	}
+	if err := mgr.MoveQueueTrack(ctx, "RINCON_LIVING01400", 2, 3); err != nil {
+		t.Fatalf("MoveQueueTrack failed: %v", err)
+	}
+	q, _ = mgr.GetQueue(ctx, "RINCON_LIVING01400")
+	if q.Items[2].SpotifyURI != "spotify:track:NEXT" {
+		t.Fatalf("expected NEXT moved to pos 3, got %+v", q.Items[:4])
+	}
+	if err := mgr.RemoveQueueTrack(ctx, "RINCON_LIVING01400", 3); err != nil {
+		t.Fatalf("RemoveQueueTrack failed: %v", err)
+	}
+	if err := mgr.ControlPlayback(ctx, "RINCON_LIVING01400", "next"); err != nil {
+		t.Fatalf("ControlPlayback next failed: %v", err)
+	}
+	q, _ = mgr.GetQueue(ctx, "RINCON_LIVING01400")
+	if q.Items[0].SpotifyURI != "spotify:track:A3" || len(q.History) != 2 {
+		t.Fatalf("expected A3 current after next, got %+v", q)
+	}
+	if err := mgr.ControlPlayback(ctx, "RINCON_LIVING01400", "previous"); err != nil {
+		t.Fatalf("ControlPlayback previous failed: %v", err)
+	}
+	q, _ = mgr.GetQueue(ctx, "RINCON_LIVING01400")
+	if q.Items[0].SpotifyURI != "spotify:track:A2" {
+		t.Fatalf("expected A2 restored on previous, got %+v", q.Items[0])
+	}
+	if err := mgr.ClearQueue(ctx, "RINCON_LIVING01400"); err != nil {
+		t.Fatalf("ClearQueue failed: %v", err)
+	}
+	q, _ = mgr.GetQueue(ctx, "RINCON_LIVING01400")
+	if q.Managed || q.Total != 0 {
+		t.Fatalf("expected unmanaged empty queue after ClearQueue, got %+v", q)
 	}
 }

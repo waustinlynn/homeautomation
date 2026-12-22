@@ -2,6 +2,7 @@
   "use strict";
 
   var SELECTED_SPEAKER_KEY = "ha_selected_speaker_id";
+  var SELECTED_SPOTIFY_ACCOUNT_KEY = "ha.spotify.accountId";
 
   function loadStoredSpeakerId() {
     try {
@@ -17,6 +18,26 @@
         window.localStorage.setItem(SELECTED_SPEAKER_KEY, id);
       } else {
         window.localStorage.removeItem(SELECTED_SPEAKER_KEY);
+      }
+    } catch (_e) {
+      // Ignore storage errors (e.g. private browsing).
+    }
+  }
+
+  function loadStoredSpotifyAccountId() {
+    try {
+      return window.localStorage.getItem(SELECTED_SPOTIFY_ACCOUNT_KEY) || "";
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  function saveStoredSpotifyAccountId(id) {
+    try {
+      if (id) {
+        window.localStorage.setItem(SELECTED_SPOTIFY_ACCOUNT_KEY, id);
+      } else {
+        window.localStorage.removeItem(SELECTED_SPOTIFY_ACCOUNT_KEY);
       }
     } catch (_e) {
       // Ignore storage errors (e.g. private browsing).
@@ -39,18 +60,15 @@
     loadingStations: false,
     spotify: {
       status: null,
+      selectedAccountId: loadStoredSpotifyAccountId(),
+      accounts: [],
+      accountEpoch: 0,
       tab: "home",
       recent: [],
       recentLoaded: false,
       loadingRecent: false,
       recentError: "",
       recentNeedsReauth: false,
-      topRange: "short_term",
-      topByRange: {},
-      topLoadedByRange: {},
-      loadingTop: false,
-      topError: "",
-      topNeedsReauth: false,
       playlists: [],
       playlistsLoaded: false,
       playlistFilter: "",
@@ -85,10 +103,36 @@
     queue: null,
     queueSpeakerId: "",
     queueOpen: false,
+    queueHistoryOpen: false,
+    lastQueueTrackURI: "",
     loadingQueue: false
   };
 
   var volumeTimers = {};
+  var pendingVolumes = {};
+  var localVolumes = {};
+  var volumeSeq = {};
+  var volumeUpdatedAt = {};
+
+  function hasPendingVolume() {
+    return Object.keys(pendingVolumes).length > 0;
+  }
+
+  function setLocalSpeakerVolume(speakerId, vol) {
+    state.speakers.forEach(function (sp) {
+      if (sp.id === speakerId) {
+        sp.volume = vol;
+      }
+    });
+    state.groups.forEach(function (g) {
+      (g.members || []).forEach(function (m) {
+        if (m.id === speakerId) {
+          m.volume = vol;
+        }
+      });
+    });
+  }
+
   var npProgressRefs = null;
   var toastTimer = null;
   var spotifyToastTimer = null;
@@ -291,6 +335,8 @@
     groupsList: document.getElementById("groups-list"),
     btnRefreshState: document.getElementById("btn-refresh-state"),
     btnRescanLan: document.getElementById("btn-rescan-lan"),
+    spotifyAccountBar: document.getElementById("spotify-account-bar"),
+    spotifyAccountSelect: document.getElementById("spotify-account-select"),
     spotifyTargetSelect: document.getElementById("spotify-target-select"),
     spotifyStatusPill: document.getElementById("spotify-status-pill"),
     spotifyToast: document.getElementById("spotify-toast"),
@@ -329,12 +375,19 @@
     }, 5000);
   }
 
-  function apiJSON(url, method, payload) {
+  function apiJSON(url, method, payload, extraHeaders) {
     var opts = {
       method: method || "GET",
       cache: "no-store",
       headers: {}
     };
+    if (extraHeaders) {
+      Object.keys(extraHeaders).forEach(function (k) {
+        if (extraHeaders[k] !== undefined && extraHeaders[k] !== "") {
+          opts.headers[k] = extraHeaders[k];
+        }
+      });
+    }
     if (payload !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(payload);
@@ -351,6 +404,14 @@
         return data;
       });
     });
+  }
+
+  function spotifyAPI(url, method, payload) {
+    var headers = {};
+    if (state.spotify.selectedAccountId) {
+      headers["X-Spotify-Account"] = state.spotify.selectedAccountId;
+    }
+    return apiJSON(url, method, payload, headers);
   }
 
   function refreshHealth() {
@@ -476,9 +537,29 @@
     return null;
   }
 
-  function applyStatePayload(data) {
+  function reconcileSpeakerVolume(sp, fetchStartedAt) {
+    if (!sp || !sp.id) return;
+    var id = sp.id;
+    if (pendingVolumes[id] !== undefined) {
+      sp.volume = pendingVolumes[id];
+    } else if (fetchStartedAt && volumeUpdatedAt[id] && fetchStartedAt < volumeUpdatedAt[id] && localVolumes[id] !== undefined) {
+      sp.volume = localVolumes[id];
+    } else if (typeof sp.volume === "number" && sp.volume >= 0) {
+      localVolumes[id] = sp.volume;
+    }
+  }
+
+  function applyStatePayload(data, fetchStartedAt) {
     state.speakers = Array.isArray(data.speakers) ? data.speakers : [];
     state.groups = Array.isArray(data.groups) ? data.groups : [];
+    state.speakers.forEach(function (sp) {
+      reconcileSpeakerVolume(sp, fetchStartedAt);
+    });
+    state.groups.forEach(function (g) {
+      (g.members || []).forEach(function (m) {
+        reconcileSpeakerVolume(m, fetchStartedAt);
+      });
+    });
     state.speakersMessage = data.message || "";
     state.lastStateSyncAt = Date.now();
     syncSelectedTarget();
@@ -510,13 +591,17 @@
       state.lastTrackSpotifyURI = "";
     }
 
+    var curTrackURI = (activeGroup && activeGroup.current_track && (activeGroup.current_track.spotify_uri || activeGroup.current_track.track_uri)) || "";
     if (state.queueOpen && activeGroup) {
       var curIdx = (activeGroup.current_track && activeGroup.current_track.queue_index) || 0;
       var qIdx = (state.queue && state.queue.current_position) || 0;
-      if (state.queueSpeakerId !== activeGroup.coordinator_id || curIdx !== qIdx) {
+      var qVer = (state.queue && state.queue.version) || 0;
+      var gVer = activeGroup.queue_version || 0;
+      if (state.queueSpeakerId !== activeGroup.coordinator_id || curIdx !== qIdx || gVer !== qVer || curTrackURI !== state.lastQueueTrackURI) {
         loadSonosQueue(activeGroup.coordinator_id);
       }
     }
+    state.lastQueueTrackURI = curTrackURI;
 
     renderSpeakersAndGroups();
     renderTargetSelects();
@@ -527,13 +612,18 @@
 
   function loadState(forceDiscover) {
     state.loadingState = true;
-    els.btnRefreshState.disabled = true;
-    els.btnRefreshState.classList.add("is-spinning");
-    els.btnRescanLan.disabled = true;
+    if (els.btnRefreshState) {
+      els.btnRefreshState.disabled = true;
+      els.btnRefreshState.classList.add("is-spinning");
+    }
+    if (els.btnRescanLan) {
+      els.btnRescanLan.disabled = true;
+    }
     var url = forceDiscover ? "/api/sonos/state?refresh=1" : "/api/sonos/state";
+    var fetchStartedAt = Date.now();
     return apiJSON(url, "GET")
       .then(function (data) {
-        applyStatePayload(data);
+        applyStatePayload(data, fetchStartedAt);
         if (forceDiscover && state.speakers.length > 0) {
           showToast("Found " + state.speakers.length + " Sonos speaker(s).", "ok");
         }
@@ -543,16 +633,23 @@
       })
       .finally(function () {
         state.loadingState = false;
-        els.btnRefreshState.disabled = false;
-        els.btnRefreshState.classList.remove("is-spinning");
-        els.btnRescanLan.disabled = false;
+        if (els.btnRefreshState) {
+          els.btnRefreshState.disabled = false;
+          els.btnRefreshState.classList.remove("is-spinning");
+        }
+        if (els.btnRescanLan) {
+          els.btnRescanLan.disabled = false;
+        }
       });
   }
 
   function loadStations(forceRefresh) {
+    if (!els.stationsList) return Promise.resolve();
     state.loadingStations = true;
-    els.btnRefreshStations.disabled = true;
-    els.btnRefreshStations.classList.add("is-spinning");
+    if (els.btnRefreshStations) {
+      els.btnRefreshStations.disabled = true;
+      els.btnRefreshStations.classList.add("is-spinning");
+    }
     var url = forceRefresh ? "/api/sonos/stations?refresh=1" : "/api/sonos/stations";
     return apiJSON(url, "GET")
       .then(function (data) {
@@ -568,8 +665,10 @@
       })
       .finally(function () {
         state.loadingStations = false;
-        els.btnRefreshStations.disabled = false;
-        els.btnRefreshStations.classList.remove("is-spinning");
+        if (els.btnRefreshStations) {
+          els.btnRefreshStations.disabled = false;
+          els.btnRefreshStations.classList.remove("is-spinning");
+        }
       });
   }
 
@@ -622,7 +721,11 @@
       speaker_id: speakerId,
       play_mode: playMode
     }).then(function () {
-      return loadState(false);
+      return loadState(false).then(function () {
+        if (state.queueOpen) {
+          return loadSonosQueue(speakerId);
+        }
+      });
     }).catch(function (err) {
       showToast("Play mode update failed: " + err.message, "err");
     });
@@ -635,7 +738,11 @@
     }).then(function () {
       var delay = (action === "next" || action === "previous") ? 500 : 350;
       setTimeout(function () {
-        loadState(false);
+        loadState(false).then(function () {
+          if (state.queueOpen && (action === "next" || action === "previous" || action === "play")) {
+            loadSonosQueue(speakerId);
+          }
+        });
       }, delay);
     }).catch(function (err) {
       showToast("Playback command failed: " + err.message, "err");
@@ -667,17 +774,37 @@
   }
 
   function scheduleVolume(speakerId, vol) {
+    vol = Math.max(0, Math.min(100, Math.round(vol)));
+    var seq = (volumeSeq[speakerId] || 0) + 1;
+    volumeSeq[speakerId] = seq;
+    pendingVolumes[speakerId] = vol;
+    localVolumes[speakerId] = vol;
+    volumeUpdatedAt[speakerId] = Date.now();
+    setLocalSpeakerVolume(speakerId, vol);
+
     if (volumeTimers[speakerId]) {
       clearTimeout(volumeTimers[speakerId]);
     }
     volumeTimers[speakerId] = setTimeout(function () {
+      delete volumeTimers[speakerId];
       apiJSON("/api/sonos/volume", "POST", {
         speaker_id: speakerId,
         volume: vol
+      }).then(function () {
+        if (volumeSeq[speakerId] === seq) {
+          delete pendingVolumes[speakerId];
+          volumeUpdatedAt[speakerId] = Date.now();
+        }
       }).catch(function (err) {
+        if (volumeSeq[speakerId] === seq) {
+          delete pendingVolumes[speakerId];
+          delete localVolumes[speakerId];
+          delete volumeUpdatedAt[speakerId];
+        }
         showToast("Volume update failed: " + err.message, "err");
+        loadState(false);
       });
-    }, 200);
+    }, 180);
   }
 
   function triggerPlayStation(station, btn) {
@@ -759,10 +886,13 @@
   function renderSpeakersAndGroups() {
     var spCount = state.speakers.length;
     var gpCount = state.groups.length;
-    els.sonosSummary.textContent = spCount + " speaker" + (spCount === 1 ? "" : "s") +
-      " \u00b7 " + gpCount + " group" + (gpCount === 1 ? "" : "s");
+    if (els.sonosSummary) {
+      els.sonosSummary.textContent = spCount + " speaker" + (spCount === 1 ? "" : "s") +
+        " \u00b7 " + gpCount + " group" + (gpCount === 1 ? "" : "s");
+    }
 
     var container = els.groupsList;
+    if (!container) return;
     container.textContent = "";
 
     if (gpCount === 0) {
@@ -1117,25 +1247,69 @@
     var volWrap = document.createElement("div");
     volWrap.className = "volume-wrap";
 
-    var slider = document.createElement("input");
-    slider.type = "range";
-    slider.min = "0";
-    slider.max = "100";
-    slider.setAttribute("aria-label", member.name + " volume");
-    var initialVol = member.volume >= 0 ? member.volume : 25;
-    slider.value = String(initialVol);
+    var hasVol = typeof member.volume === "number" && member.volume >= 0;
+    var curVol = hasVol ? Math.max(0, Math.min(100, Math.round(member.volume))) : 0;
+
+    var decBtn = document.createElement("button");
+    decBtn.type = "button";
+    decBtn.className = "volume-btn";
+    decBtn.textContent = "\u2212";
+    decBtn.setAttribute("aria-label", "Decrease " + member.name + " volume");
+    decBtn.title = "Decrease volume";
+    decBtn.disabled = !hasVol || curVol <= 0;
+
+    var bar = document.createElement("div");
+    bar.className = "volume-bar";
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", "100");
+    bar.setAttribute("aria-label", member.name + " volume");
+    if (hasVol) {
+      bar.setAttribute("aria-valuenow", String(curVol));
+    }
+
+    var fill = document.createElement("div");
+    fill.className = "volume-bar-fill";
+    fill.style.width = (hasVol ? curVol : 0) + "%";
+    bar.appendChild(fill);
+
+    var incBtn = document.createElement("button");
+    incBtn.type = "button";
+    incBtn.className = "volume-btn";
+    incBtn.textContent = "+";
+    incBtn.setAttribute("aria-label", "Increase " + member.name + " volume");
+    incBtn.title = "Increase volume";
+    incBtn.disabled = !hasVol || curVol >= 100;
 
     var readout = document.createElement("span");
     readout.className = "volume-val";
-    readout.textContent = member.volume >= 0 ? member.volume + "%" : "--";
+    readout.textContent = hasVol ? (curVol + "%") : "--";
 
-    slider.addEventListener("input", function () {
-      var v = parseInt(slider.value, 10);
-      readout.textContent = v + "%";
-      scheduleVolume(member.id, v);
+    function stepVolume(delta) {
+      if (!hasVol) return;
+      var nextVol = Math.max(0, Math.min(100, curVol + delta));
+      if (nextVol === curVol) return;
+      curVol = nextVol;
+      fill.style.width = curVol + "%";
+      bar.setAttribute("aria-valuenow", String(curVol));
+      readout.textContent = curVol + "%";
+      decBtn.disabled = curVol <= 0;
+      incBtn.disabled = curVol >= 100;
+      scheduleVolume(member.id, curVol);
+    }
+
+    decBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      stepVolume(-1);
+    });
+    incBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      stepVolume(1);
     });
 
-    volWrap.appendChild(slider);
+    volWrap.appendChild(decBtn);
+    volWrap.appendChild(bar);
+    volWrap.appendChild(incBtn);
     volWrap.appendChild(readout);
     return volWrap;
   }
@@ -1313,6 +1487,7 @@
 
   function renderStations() {
     var container = els.stationsList;
+    if (!container) return;
     container.textContent = "";
 
     var query = state.searchQuery.trim().toLowerCase();
@@ -1394,25 +1569,123 @@
   }
 
   // Spotify integration
+  function handleSpotifyAccountError(err) {
+    if (!err) return;
+    if (err.status === 404 || /not connected|account not found/i.test(err.message || "")) {
+      state.spotify.selectedAccountId = "";
+      saveStoredSpotifyAccountId("");
+      loadSpotifyStatus();
+    }
+  }
+
+  function renderSpotifyAccountSelector() {
+    var bar = els.spotifyAccountBar;
+    var sel = els.spotifyAccountSelect;
+    if (!bar || !sel) return;
+    var accounts = Array.isArray(state.spotify.accounts) ? state.spotify.accounts : [];
+    if (accounts.length <= 1) {
+      bar.classList.add("hidden");
+      sel.textContent = "";
+      return;
+    }
+    bar.classList.remove("hidden");
+    sel.textContent = "";
+    accounts.forEach(function (acct) {
+      var opt = document.createElement("option");
+      opt.value = acct.id;
+      opt.textContent = (acct.user_name || acct.id) + (acct.default ? " (Default)" : "");
+      sel.appendChild(opt);
+    });
+    if (state.spotify.selectedAccountId) {
+      sel.value = state.spotify.selectedAccountId;
+    }
+  }
+
+  function resetSpotifyAccountCaches() {
+    state.spotify.recent = [];
+    state.spotify.recentLoaded = false;
+    state.spotify.loadingRecent = false;
+    state.spotify.recentError = "";
+    state.spotify.recentNeedsReauth = false;
+    state.spotify.playlists = [];
+    state.spotify.playlistsLoaded = false;
+    state.spotify.loadingPlaylists = false;
+    state.spotify.tracks = [];
+    state.spotify.tracksLoaded = false;
+    state.spotify.loadingTracks = false;
+    state.spotify.tracksError = "";
+    state.spotify.tracksNeedsReauth = false;
+    state.spotify.albums = [];
+    state.spotify.albumsLoaded = false;
+    state.spotify.loadingAlbums = false;
+    state.spotify.albumsError = "";
+    state.spotify.albumsNeedsReauth = false;
+    state.spotify.savedMap = {};
+    state.spotify.detail = null;
+  }
+
+  function selectSpotifyAccount(accountId) {
+    var nextId = (accountId || "").trim();
+    if (nextId === state.spotify.selectedAccountId) {
+      return;
+    }
+    state.spotify.selectedAccountId = nextId;
+    saveStoredSpotifyAccountId(nextId);
+    state.spotify.accountEpoch += 1;
+    resetSpotifyAccountCaches();
+    renderSpotifyAccountSelector();
+    renderSpotify();
+    renderNowPlaying();
+    loadSpotifyStatus();
+    if (state.spotify.tab === "home" && state.spotify.searchResults.length > 0) {
+      checkSpotifyLibraryContains(state.spotify.searchResults);
+    }
+  }
+
   function loadSpotifyStatus() {
-    return apiJSON("/api/spotify/status", "GET")
+    var epoch = state.spotify.accountEpoch;
+    return spotifyAPI("/api/spotify/status", "GET")
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.status = data;
+        state.spotify.accounts = (data && Array.isArray(data.accounts)) ? data.accounts : [];
+        if (data && data.connected && data.active_account_id) {
+          state.spotify.selectedAccountId = data.active_account_id;
+          saveStoredSpotifyAccountId(data.active_account_id);
+        } else if (!data || !data.connected) {
+          state.spotify.selectedAccountId = "";
+          saveStoredSpotifyAccountId("");
+        }
+        renderSpotifyAccountSelector();
         if (data && data.connected) {
           renderSpotify();
-          if (state.spotify.tab === "home") {
-            if (!state.spotify.recentLoaded && !state.spotify.recentNeedsReauth) {
-              loadSpotifyRecent(false);
+          if (els.spotifyContent) {
+            if (state.spotify.tab === "home") {
+              if (!state.spotify.recentLoaded && !state.spotify.recentNeedsReauth) {
+                loadSpotifyRecent(false);
+              }
+            } else if (state.spotify.tab === "playlists" && !state.spotify.playlistsLoaded) {
+              loadSpotifyPlaylists(false);
+            } else if (state.spotify.tab === "tracks" && !state.spotify.tracksLoaded && !state.spotify.tracksNeedsReauth) {
+              loadSpotifyTracks(false);
+            } else if (state.spotify.tab === "albums" && !state.spotify.albumsLoaded && !state.spotify.albumsNeedsReauth) {
+              loadSpotifyAlbums(false);
             }
-            if (!state.spotify.topLoadedByRange[state.spotify.topRange] && !state.spotify.topNeedsReauth) {
-              loadSpotifyTopTracks(state.spotify.topRange, false);
-            }
+          }
+          var activeGroup = getNowPlayingGroup();
+          var curSpotifyURI = (activeGroup && activeGroup.current_track && activeGroup.current_track.spotify_uri) || "";
+          if (curSpotifyURI && state.spotify.savedMap[curSpotifyURI] === undefined) {
+            checkSpotifyLibraryContains([{ uri: curSpotifyURI }]);
           }
         } else {
           renderSpotify();
         }
+        renderNowPlaying();
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return;
+        state.spotify.accounts = [];
+        renderSpotifyAccountSelector();
         state.spotify.status = {
           configured: false,
           connected: false,
@@ -1424,13 +1697,15 @@
 
   function loadSpotifyRecent(forceRefresh) {
     if (state.spotify.loadingRecent) return Promise.resolve();
+    var epoch = state.spotify.accountEpoch;
     state.spotify.loadingRecent = true;
     state.spotify.recentError = "";
     state.spotify.recentNeedsReauth = false;
     renderSpotify();
     var url = forceRefresh ? "/api/spotify/recent?refresh=1" : "/api/spotify/recent";
-    return apiJSON(url, "GET")
+    return spotifyAPI(url, "GET")
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.recent = Array.isArray(data.items) ? data.items : [];
         state.spotify.recentLoaded = true;
         checkSpotifyLibraryContains(state.spotify.recent);
@@ -1443,6 +1718,7 @@
         }
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return;
         if (err.status === 403) {
           state.spotify.recentNeedsReauth = true;
           state.spotify.recentError = "Spotify permission missing for Recently Played.";
@@ -1450,60 +1726,24 @@
           state.spotify.recentError = err.message;
           showSpotifyToast("Could not load recently played: " + err.message, "err");
         }
-        if (/not connected/i.test(err.message)) {
-          loadSpotifyStatus();
-        }
+        handleSpotifyAccountError(err);
       })
       .finally(function () {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.loadingRecent = false;
-        renderSpotify();
-      });
-  }
-
-  function loadSpotifyTopTracks(timeRange, forceRefresh) {
-    if (state.spotify.loadingTop) return Promise.resolve();
-    var range = timeRange || state.spotify.topRange || "short_term";
-    state.spotify.topRange = range;
-    state.spotify.loadingTop = true;
-    state.spotify.topError = "";
-    state.spotify.topNeedsReauth = false;
-    renderSpotify();
-    var url = "/api/spotify/top-tracks?time_range=" + encodeURIComponent(range) + (forceRefresh ? "&refresh=1" : "");
-    return apiJSON(url, "GET")
-      .then(function (data) {
-        var items = Array.isArray(data.items) ? data.items : [];
-        state.spotify.topByRange[range] = items;
-        state.spotify.topLoadedByRange[range] = true;
-        checkSpotifyLibraryContains(items);
-        if (forceRefresh) {
-          showSpotifyToast("Loaded " + items.length + " top track(s).", "ok");
-        }
-      })
-      .catch(function (err) {
-        if (err.status === 403) {
-          state.spotify.topNeedsReauth = true;
-          state.spotify.topError = "Spotify permission missing for Top Tracks.";
-        } else {
-          state.spotify.topError = err.message;
-          showSpotifyToast("Could not load top tracks: " + err.message, "err");
-        }
-        if (/not connected/i.test(err.message)) {
-          loadSpotifyStatus();
-        }
-      })
-      .finally(function () {
-        state.spotify.loadingTop = false;
         renderSpotify();
       });
   }
 
   function loadSpotifyPlaylists(forceRefresh) {
     if (state.spotify.loadingPlaylists) return Promise.resolve();
+    var epoch = state.spotify.accountEpoch;
     state.spotify.loadingPlaylists = true;
     renderSpotify();
     var url = forceRefresh ? "/api/spotify/playlists?refresh=1" : "/api/spotify/playlists";
-    return apiJSON(url, "GET")
+    return spotifyAPI(url, "GET")
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.playlists = Array.isArray(data.items) ? data.items : [];
         state.spotify.playlistsLoaded = true;
         if (forceRefresh) {
@@ -1511,12 +1751,12 @@
         }
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return;
         showSpotifyToast("Could not load Spotify playlists: " + err.message, "err");
-        if (/not connected/i.test(err.message)) {
-          loadSpotifyStatus();
-        }
+        handleSpotifyAccountError(err);
       })
       .finally(function () {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.loadingPlaylists = false;
         renderSpotify();
       });
@@ -1524,13 +1764,15 @@
 
   function loadSpotifyTracks(forceRefresh) {
     if (state.spotify.loadingTracks) return Promise.resolve();
+    var epoch = state.spotify.accountEpoch;
     state.spotify.loadingTracks = true;
     state.spotify.tracksError = "";
     state.spotify.tracksNeedsReauth = false;
     renderSpotify();
     var url = forceRefresh ? "/api/spotify/tracks?refresh=1" : "/api/spotify/tracks";
-    return apiJSON(url, "GET")
+    return spotifyAPI(url, "GET")
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.tracks = Array.isArray(data.items) ? data.items : [];
         state.spotify.tracksLoaded = true;
         if (forceRefresh) {
@@ -1538,6 +1780,7 @@
         }
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return;
         if (err.status === 403) {
           state.spotify.tracksNeedsReauth = true;
           state.spotify.tracksError = "Spotify permission missing for Liked Songs.";
@@ -1545,11 +1788,10 @@
           state.spotify.tracksError = err.message;
           showSpotifyToast("Could not load liked songs: " + err.message, "err");
         }
-        if (/not connected/i.test(err.message)) {
-          loadSpotifyStatus();
-        }
+        handleSpotifyAccountError(err);
       })
       .finally(function () {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.loadingTracks = false;
         renderSpotify();
       });
@@ -1557,13 +1799,15 @@
 
   function loadSpotifyAlbums(forceRefresh) {
     if (state.spotify.loadingAlbums) return Promise.resolve();
+    var epoch = state.spotify.accountEpoch;
     state.spotify.loadingAlbums = true;
     state.spotify.albumsError = "";
     state.spotify.albumsNeedsReauth = false;
     renderSpotify();
     var url = forceRefresh ? "/api/spotify/albums?refresh=1" : "/api/spotify/albums";
-    return apiJSON(url, "GET")
+    return spotifyAPI(url, "GET")
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.albums = Array.isArray(data.items) ? data.items : [];
         state.spotify.albumsLoaded = true;
         if (forceRefresh) {
@@ -1571,6 +1815,7 @@
         }
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return;
         if (err.status === 403) {
           state.spotify.albumsNeedsReauth = true;
           state.spotify.albumsError = "Spotify permission missing for Saved Albums.";
@@ -1578,11 +1823,10 @@
           state.spotify.albumsError = err.message;
           showSpotifyToast("Could not load saved albums: " + err.message, "err");
         }
-        if (/not connected/i.test(err.message)) {
-          loadSpotifyStatus();
-        }
+        handleSpotifyAccountError(err);
       })
       .finally(function () {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.loadingAlbums = false;
         renderSpotify();
       });
@@ -1592,6 +1836,7 @@
     if (!item || (item.type !== "playlist" && item.type !== "album") || !item.id) {
       return;
     }
+    var epoch = state.spotify.accountEpoch;
     state.spotify.detail = {
       item: item,
       tracks: [],
@@ -1606,8 +1851,9 @@
       ? "/api/spotify/playlists/" + encodeURIComponent(item.id) + "/tracks"
       : "/api/spotify/albums/" + encodeURIComponent(item.id) + "/tracks";
 
-    apiJSON(url, "GET")
+    spotifyAPI(url, "GET")
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return;
         if (!state.spotify.detail || state.spotify.detail.item.uri !== item.uri) return;
         var tracks = Array.isArray(data.items) ? data.items : [];
         state.spotify.detail.tracks = tracks;
@@ -1617,6 +1863,7 @@
         renderSpotify();
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return;
         if (!state.spotify.detail || state.spotify.detail.item.uri !== item.uri) return;
         state.spotify.detail.loading = false;
         if (err.status === 403) {
@@ -1625,6 +1872,7 @@
         } else {
           state.spotify.detail.error = err.message;
         }
+        handleSpotifyAccountError(err);
         renderSpotify();
       });
   }
@@ -1654,8 +1902,10 @@
       .filter(function (u) { return !!u; })
       .slice(0, 40);
     if (uris.length === 0) return;
-    apiJSON("/api/spotify/library/contains?uris=" + encodeURIComponent(uris.join(",")), "GET")
+    var epoch = state.spotify.accountEpoch;
+    spotifyAPI("/api/spotify/library/contains?uris=" + encodeURIComponent(uris.join(",")), "GET")
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return;
         var saved = (data && data.saved) || {};
         Object.keys(saved).forEach(function (k) {
           state.spotify.savedMap[k] = !!saved[k];
@@ -1668,9 +1918,11 @@
   }
 
   function saveSpotifyToLibrary(uris, btn, label) {
+    var epoch = state.spotify.accountEpoch;
     if (btn) setButtonBusy(btn, true);
-    return apiJSON("/api/spotify/library", "PUT", { uris: uris })
+    return spotifyAPI("/api/spotify/library", "PUT", { uris: uris })
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return false;
         var savedURIs = Array.isArray(data.uris) ? data.uris : uris;
         savedURIs.forEach(function (u) {
           state.spotify.savedMap[u] = true;
@@ -1686,11 +1938,13 @@
         return true;
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return false;
         if (err.status === 403) {
           showSpotifyToast("Spotify library access requires reconnecting on the System page.", "err");
         } else {
           showSpotifyToast("Could not save to library: " + err.message, "err");
         }
+        handleSpotifyAccountError(err);
         return false;
       })
       .finally(function () {
@@ -1699,9 +1953,11 @@
   }
 
   function removeSpotifyFromLibrary(uris, btn, label) {
+    var epoch = state.spotify.accountEpoch;
     if (btn) setButtonBusy(btn, true);
-    return apiJSON("/api/spotify/library", "DELETE", { uris: uris })
+    return spotifyAPI("/api/spotify/library", "DELETE", { uris: uris })
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return false;
         var removedURIs = Array.isArray(data.uris) ? data.uris : uris;
         var removedLookup = {};
         removedURIs.forEach(function (u) {
@@ -1718,11 +1974,13 @@
         return true;
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return false;
         if (err.status === 403) {
           showSpotifyToast("Spotify library access requires reconnecting on the System page.", "err");
         } else {
           showSpotifyToast("Could not remove from library: " + err.message, "err");
         }
+        handleSpotifyAccountError(err);
         return false;
       })
       .finally(function () {
@@ -1736,21 +1994,26 @@
       showSpotifyToast("Enter a search term first.", "err");
       return;
     }
+    var epoch = state.spotify.accountEpoch;
     state.spotify.searchQuery = q;
     state.spotify.searchType = type || "all";
     state.spotify.searching = true;
     state.spotify.searchPerformed = true;
     renderSpotify();
     var url = "/api/spotify/search?q=" + encodeURIComponent(q) + "&type=" + encodeURIComponent(state.spotify.searchType);
-    apiJSON(url, "GET")
+    spotifyAPI(url, "GET")
       .then(function (data) {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.searchResults = Array.isArray(data.items) ? data.items : [];
         checkSpotifyLibraryContains(state.spotify.searchResults);
       })
       .catch(function (err) {
+        if (epoch !== state.spotify.accountEpoch) return;
         showSpotifyToast("Spotify search failed: " + err.message, "err");
+        handleSpotifyAccountError(err);
       })
       .finally(function () {
+        if (epoch !== state.spotify.accountEpoch) return;
         state.spotify.searching = false;
         renderSpotify();
       });
@@ -1786,8 +2049,10 @@
       showSpotifyToast("Select a Sonos speaker or group first.", "err");
       return;
     }
+    var epoch = state.spotify.accountEpoch;
     setButtonBusy(btn, true);
-    apiJSON("/api/spotify/play", "POST", {
+    spotifyAPI("/api/spotify/play", "POST", {
+      account_id: state.spotify.selectedAccountId,
       speaker_id: targetId,
       uri: item.uri,
       context_uri: contextURI || "",
@@ -1795,6 +2060,7 @@
       subtitle: item.subtitle || "",
       image_url: item.image_url || "",
       track_count: item.track_count || 0,
+      duration_ms: item.duration_ms || 0,
       mode: mode
     }).then(function (data) {
       var targetName = getGroupNameByCoordId(targetId);
@@ -1816,7 +2082,7 @@
           }
         }, 350);
       } else {
-        if (item.type === "playlist" || item.type === "album") {
+        if (epoch === state.spotify.accountEpoch && (item.type === "playlist" || item.type === "album")) {
           recordLocalRecentInState(item);
           state.spotify.recentLoaded = false;
           if (state.spotify.tab === "home" && !state.spotify.detail) {
@@ -1838,6 +2104,7 @@
       }
     }).catch(function (err) {
       showSpotifyToast("Sonos Spotify playback failed: " + err.message, "err");
+      handleSpotifyAccountError(err);
     }).finally(function () {
       setButtonBusy(btn, false);
       btn.disabled = !state.selectedSpeakerId;
@@ -1850,9 +2117,11 @@
       showSpotifyToast("Select a Sonos speaker or group first.", "err");
       return;
     }
+    var epoch = state.spotify.accountEpoch;
     state.spotify.playingLiked = true;
     setButtonBusy(btn, true);
-    apiJSON("/api/spotify/play-liked", "POST", {
+    spotifyAPI("/api/spotify/play-liked", "POST", {
+      account_id: state.spotify.selectedAccountId,
       speaker_id: targetId,
       mode: mode,
       shuffle: mode === "shuffle" || mode === "queue-shuffle"
@@ -1875,8 +2144,11 @@
       }, 650);
     }).catch(function (err) {
       showSpotifyToast("Could not play liked songs: " + err.message, "err");
+      handleSpotifyAccountError(err);
     }).finally(function () {
-      state.spotify.playingLiked = false;
+      if (epoch === state.spotify.accountEpoch) {
+        state.spotify.playingLiked = false;
+      }
       setButtonBusy(btn, false);
       updateSpotifySpeakerAvailability();
     });
@@ -2142,7 +2414,7 @@
       box.className = "empty-state";
 
       var intro = document.createElement("p");
-      intro.textContent = "Spotify is not connected yet. Connect your Spotify Premium account on the System page to browse playlists, recents, top tracks, and play music on Sonos.";
+      intro.textContent = "Spotify is not connected yet. Connect your Spotify Premium account on the System page to search music, browse playlists and recently played, and play on Sonos.";
       box.appendChild(intro);
 
       var connectLink = document.createElement("a");
@@ -2169,8 +2441,7 @@
       ["home", "Home"],
       ["playlists", "Playlists"],
       ["tracks", "Liked Songs"],
-      ["albums", "Saved Albums"],
-      ["search", "Search"]
+      ["albums", "Saved Albums"]
     ].forEach(function (pair) {
       var tabBtn = document.createElement("button");
       tabBtn.type = "button";
@@ -2182,9 +2453,6 @@
         if (pair[0] === "home") {
           if (!state.spotify.recentLoaded && !state.spotify.recentNeedsReauth) {
             loadSpotifyRecent(false);
-          }
-          if (!state.spotify.topLoadedByRange[state.spotify.topRange] && !state.spotify.topNeedsReauth) {
-            loadSpotifyTopTracks(state.spotify.topRange, false);
           }
           renderSpotify();
         } else if (pair[0] === "playlists" && !state.spotify.playlistsLoaded) {
@@ -2349,66 +2617,103 @@
       return;
     }
 
-    if (state.spotify.tab === "search") {
-      var searchForm = document.createElement("form");
-      searchForm.className = "spotify-search-form";
-
-      var searchInput = document.createElement("input");
-      searchInput.type = "search";
-      searchInput.placeholder = "Search playlists, albums, or tracks\u2026";
-      searchInput.setAttribute("aria-label", "Search Spotify");
-      searchInput.value = state.spotify.searchQuery;
-      searchInput.addEventListener("input", function () {
-        state.spotify.searchQuery = searchInput.value;
-      });
-
-      var searchBtn = createIconButton({
-        type: "submit",
-        icon: state.spotify.searching ? "spinner" : "search",
-        iconClass: state.spotify.searching ? "icon-spin" : "",
-        className: "btn-primary",
-        label: state.spotify.searching ? "Searching Spotify" : "Search Spotify",
-        title: "Search",
-        disabled: state.spotify.searching
-      });
-
-      searchForm.addEventListener("submit", function (e) {
-        e.preventDefault();
-        runSpotifySearch(searchInput.value, state.spotify.searchType);
-      });
-
-      searchForm.appendChild(searchInput);
-      searchForm.appendChild(searchBtn);
-      container.appendChild(searchForm);
-
-      var typeBar = document.createElement("div");
-      typeBar.className = "stations-controls spotify-tabs spotify-search-types";
-      [["all", "All"], ["playlist", "Playlists"], ["album", "Albums"], ["track", "Tracks"]].forEach(function (pair) {
-        var tb = document.createElement("button");
-        tb.type = "button";
-        tb.className = "btn-pill" + (state.spotify.searchType === pair[0] ? " active" : "");
-        tb.textContent = pair[1];
-        tb.addEventListener("click", function () {
-          state.spotify.searchType = pair[0];
-          if (state.spotify.searchQuery.trim()) {
-            runSpotifySearch(state.spotify.searchQuery, pair[0]);
-          } else {
-            renderSpotify();
-          }
-        });
-        typeBar.appendChild(tb);
-      });
-      container.appendChild(typeBar);
-
-      renderSpotifySearchBody(listContainer);
-    } else {
-      renderSpotifyActiveTabBody(listContainer);
-    }
-
+    renderSpotifyActiveTabBody(listContainer);
     container.appendChild(listContainer);
   }
 
   function renderSpotifyHomeTab(container) {
+    // Search Section (top)
+    var searchSection = document.createElement("div");
+    searchSection.className = "spotify-home-section";
+
+    var searchHead = document.createElement("div");
+    searchHead.className = "spotify-section-head";
+    var searchTitle = document.createElement("h3");
+    searchTitle.textContent = "Search";
+    searchHead.appendChild(searchTitle);
+
+    if (state.spotify.searchPerformed || state.spotify.searchQuery.trim()) {
+      var clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "btn-sm";
+      clearBtn.textContent = "Clear";
+      clearBtn.addEventListener("click", function () {
+        state.spotify.searchQuery = "";
+        state.spotify.searchResults = [];
+        state.spotify.searchPerformed = false;
+        renderSpotify();
+      });
+      searchHead.appendChild(clearBtn);
+    }
+    searchSection.appendChild(searchHead);
+
+    var searchForm = document.createElement("form");
+    searchForm.className = "spotify-search-form";
+
+    var searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.placeholder = "Search playlists, albums, or tracks\u2026";
+    searchInput.setAttribute("aria-label", "Search Spotify");
+    searchInput.value = state.spotify.searchQuery;
+    searchInput.addEventListener("input", function () {
+      state.spotify.searchQuery = searchInput.value;
+    });
+    searchInput.addEventListener("search", function () {
+      if (!searchInput.value.trim() && state.spotify.searchPerformed) {
+        state.spotify.searchQuery = "";
+        state.spotify.searchResults = [];
+        state.spotify.searchPerformed = false;
+        renderSpotify();
+      }
+    });
+
+    var searchBtn = createIconButton({
+      type: "submit",
+      icon: state.spotify.searching ? "spinner" : "search",
+      iconClass: state.spotify.searching ? "icon-spin" : "",
+      className: "btn-primary",
+      label: state.spotify.searching ? "Searching Spotify" : "Search Spotify",
+      title: "Search",
+      disabled: state.spotify.searching
+    });
+
+    searchForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      runSpotifySearch(searchInput.value, state.spotify.searchType);
+    });
+
+    searchForm.appendChild(searchInput);
+    searchForm.appendChild(searchBtn);
+    searchSection.appendChild(searchForm);
+
+    var typeBar = document.createElement("div");
+    typeBar.className = "stations-controls spotify-tabs spotify-search-types";
+    [["all", "All"], ["playlist", "Playlists"], ["album", "Albums"], ["track", "Tracks"]].forEach(function (pair) {
+      var tb = document.createElement("button");
+      tb.type = "button";
+      tb.className = "btn-pill" + (state.spotify.searchType === pair[0] ? " active" : "");
+      tb.textContent = pair[1];
+      tb.addEventListener("click", function () {
+        state.spotify.searchType = pair[0];
+        if (state.spotify.searchQuery.trim() && state.spotify.searchPerformed) {
+          runSpotifySearch(state.spotify.searchQuery, pair[0]);
+        } else {
+          renderSpotify();
+        }
+      });
+      typeBar.appendChild(tb);
+    });
+    searchSection.appendChild(typeBar);
+
+    if (state.spotify.searching || state.spotify.searchPerformed) {
+      var searchResultsList = document.createElement("div");
+      searchResultsList.className = "stations-list";
+      renderSpotifySearchBody(searchResultsList);
+      searchSection.appendChild(searchResultsList);
+    }
+
+    container.appendChild(searchSection);
+
     // Recently Played Section
     var recentSection = document.createElement("div");
     recentSection.className = "spotify-home-section";
@@ -2464,87 +2769,6 @@
     }
     recentSection.appendChild(recentList);
     container.appendChild(recentSection);
-
-    // Top Tracks Section
-    var topSection = document.createElement("div");
-    topSection.className = "spotify-home-section";
-
-    var topHead = document.createElement("div");
-    topHead.className = "spotify-section-head";
-    var topTitle = document.createElement("h3");
-    topTitle.textContent = "Top Tracks";
-    topHead.appendChild(topTitle);
-
-    var topCtrl = document.createElement("div");
-    topCtrl.className = "stations-controls spotify-range-controls";
-
-    [
-      ["short_term", "4 Weeks"],
-      ["medium_term", "6 Months"],
-      ["long_term", "All Time"]
-    ].forEach(function (pair) {
-      var rb = document.createElement("button");
-      rb.type = "button";
-      rb.className = "btn-pill" + (state.spotify.topRange === pair[0] ? " active" : "");
-      rb.textContent = pair[1];
-      rb.addEventListener("click", function () {
-        state.spotify.topRange = pair[0];
-        if (!state.spotify.topLoadedByRange[pair[0]] && !state.spotify.topNeedsReauth) {
-          loadSpotifyTopTracks(pair[0], false);
-        } else {
-          renderSpotify();
-        }
-      });
-      topCtrl.appendChild(rb);
-    });
-
-    var topRefresh = createIconButton({
-      icon: "refresh",
-      className: "btn-sm" + (state.spotify.loadingTop ? " is-spinning" : ""),
-      label: "Refresh top tracks",
-      title: "Refresh",
-      disabled: state.spotify.loadingTop
-    });
-    topRefresh.addEventListener("click", function () {
-      loadSpotifyTopTracks(state.spotify.topRange, true);
-    });
-    topCtrl.appendChild(topRefresh);
-    topHead.appendChild(topCtrl);
-    topSection.appendChild(topHead);
-
-    var curTop = state.spotify.topByRange[state.spotify.topRange] || [];
-    var topList = document.createElement("div");
-    topList.className = "stations-list";
-    if (state.spotify.loadingTop && curTop.length === 0) {
-      var tl = document.createElement("div");
-      tl.className = "empty-state";
-      var tlp = document.createElement("p");
-      tlp.textContent = "Loading your top tracks\u2026";
-      tl.appendChild(tlp);
-      topList.appendChild(tl);
-    } else if (state.spotify.topNeedsReauth) {
-      topList.appendChild(renderReconnectBox("Reconnect your Spotify account on the System page to grant permission for Top Tracks."));
-    } else if (state.spotify.topError && curTop.length === 0) {
-      var te = document.createElement("div");
-      te.className = "empty-state";
-      var tep = document.createElement("p");
-      tep.textContent = state.spotify.topError;
-      te.appendChild(tep);
-      topList.appendChild(te);
-    } else if (curTop.length === 0) {
-      var tem = document.createElement("div");
-      tem.className = "empty-state";
-      var temp = document.createElement("p");
-      temp.textContent = "No top tracks found for this time range.";
-      tem.appendChild(temp);
-      topList.appendChild(tem);
-    } else {
-      curTop.forEach(function (item, idx) {
-        topList.appendChild(renderSpotifyItemRow(item, { mode: "home", index: idx + 1 }));
-      });
-    }
-    topSection.appendChild(topList);
-    container.appendChild(topSection);
   }
 
   function renderDetailView(container) {
@@ -2892,6 +3116,13 @@
   function handleSpotifyQueryNotifications() {
     var params = new URLSearchParams(window.location.search);
     var changed = false;
+    var acctParam = (params.get("spotify_account") || "").trim();
+    if (acctParam) {
+      state.spotify.selectedAccountId = acctParam;
+      saveStoredSpotifyAccountId(acctParam);
+      params.delete("spotify_account");
+      changed = true;
+    }
     if (params.get("spotify") === "connected") {
       showSpotifyToast("Spotify account connected.", "ok");
       params.delete("spotify");
@@ -2911,25 +3142,33 @@
   }
 
   // Event bindings
-  els.btnRefreshState.addEventListener("click", function () {
-    loadState(false);
-  });
-
-  els.btnRescanLan.addEventListener("click", function () {
-    loadState(true).then(function () {
-      if (state.speakers.length > 0 && state.stations.length === 0) {
-        loadStations(true);
-      }
+  if (els.btnRefreshState) {
+    els.btnRefreshState.addEventListener("click", function () {
+      loadState(false);
     });
-  });
+  }
 
-  els.btnRefreshStations.addEventListener("click", function () {
-    loadStations(true);
-  });
+  if (els.btnRescanLan) {
+    els.btnRescanLan.addEventListener("click", function () {
+      loadState(true).then(function () {
+        if (state.speakers.length > 0 && state.stations.length === 0) {
+          loadStations(true);
+        }
+      });
+    });
+  }
 
-  els.targetSelect.addEventListener("change", function () {
-    selectTargetSpeaker(els.targetSelect.value);
-  });
+  if (els.btnRefreshStations) {
+    els.btnRefreshStations.addEventListener("click", function () {
+      loadStations(true);
+    });
+  }
+
+  if (els.targetSelect) {
+    els.targetSelect.addEventListener("change", function () {
+      selectTargetSpeaker(els.targetSelect.value);
+    });
+  }
 
   if (els.spotifyTargetSelect) {
     els.spotifyTargetSelect.addEventListener("change", function () {
@@ -2937,10 +3176,18 @@
     });
   }
 
-  els.stationFilter.addEventListener("input", function () {
-    state.searchQuery = els.stationFilter.value;
-    renderStations();
-  });
+  if (els.spotifyAccountSelect) {
+    els.spotifyAccountSelect.addEventListener("change", function () {
+      selectSpotifyAccount(els.spotifyAccountSelect.value);
+    });
+  }
+
+  if (els.stationFilter) {
+    els.stationFilter.addEventListener("input", function () {
+      state.searchQuery = els.stationFilter.value;
+      renderStations();
+    });
+  }
 
   els.sourceButtons.forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -3011,6 +3258,23 @@
       });
     }).catch(function (err) {
       showToast("Could not remove track from queue: " + err.message, "err");
+    }).finally(function () {
+      if (btn) setButtonBusy(btn, false);
+    });
+  }
+
+  function triggerSonosQueueMove(speakerId, fromPos, toPos, btn) {
+    if (btn) setButtonBusy(btn, true);
+    return apiJSON("/api/sonos/queue/move", "POST", {
+      speaker_id: speakerId,
+      from_position: fromPos,
+      to_position: toPos
+    }).then(function () {
+      return loadSonosQueue(speakerId).then(function () {
+        return loadState(false);
+      });
+    }).catch(function (err) {
+      showToast("Could not reorder queue track: " + err.message, "err");
     }).finally(function () {
       if (btn) setButtonBusy(btn, false);
     });
@@ -3280,6 +3544,8 @@
       queuePanel.className = "np-queue-panel";
 
       var qItems = (queueData && Array.isArray(queueData.items)) ? queueData.items : [];
+      var qHistory = (queueData && Array.isArray(queueData.history)) ? queueData.history : [];
+      var isManagedQueue = !!(queueData && queueData.managed);
       var qTotal = (queueData && queueData.total) || qItems.length;
 
       var qHead = document.createElement("div");
@@ -3287,11 +3553,24 @@
 
       var qTitle = document.createElement("span");
       qTitle.className = "np-queue-header-title";
-      qTitle.textContent = "Queue \u00b7 " + qTotal + " track" + (qTotal === 1 ? "" : "s");
+      qTitle.textContent = (isManagedQueue ? "Up Next \u00b7 " : "Queue \u00b7 ") + qTotal + " track" + (qTotal === 1 ? "" : "s");
       qHead.appendChild(qTitle);
 
       var qActions = document.createElement("div");
       qActions.className = "np-queue-header-actions";
+
+      if (qHistory.length > 0) {
+        var qHistBtn = document.createElement("button");
+        qHistBtn.type = "button";
+        qHistBtn.className = "btn-sm" + (state.queueHistoryOpen ? " btn-toggle-active" : "");
+        qHistBtn.setAttribute("aria-expanded", state.queueHistoryOpen ? "true" : "false");
+        qHistBtn.textContent = "Played (" + qHistory.length + ")";
+        qHistBtn.addEventListener("click", function () {
+          state.queueHistoryOpen = !state.queueHistoryOpen;
+          renderNowPlaying();
+        });
+        qActions.appendChild(qHistBtn);
+      }
 
       var qRefreshBtn = createIconButton({
         icon: "refresh",
@@ -3308,7 +3587,7 @@
       qClearBtn.type = "button";
       qClearBtn.className = "btn-sm btn-danger";
       qClearBtn.textContent = "Clear Queue";
-      qClearBtn.disabled = qItems.length === 0 || state.loadingQueue;
+      qClearBtn.disabled = (qItems.length === 0 && qHistory.length === 0) || state.loadingQueue;
       qClearBtn.addEventListener("click", function () {
         triggerSonosQueueClear(group.coordinator_id, qClearBtn);
       });
@@ -3323,88 +3602,190 @@
         qpLoad.className = "np-queue-empty";
         qpLoad.textContent = "Loading Sonos queue\u2026";
         queuePanel.appendChild(qpLoad);
-      } else if (qItems.length === 0) {
+      } else if (qItems.length === 0 && qHistory.length === 0) {
         var qpEmpty = document.createElement("div");
         qpEmpty.className = "np-queue-empty";
         qpEmpty.textContent = "Sonos queue is empty. Queue a playlist, album, or track below.";
         queuePanel.appendChild(qpEmpty);
       } else {
-        var listWrap = document.createElement("div");
-        listWrap.className = "np-queue-group";
         var curPos = queueData ? queueData.current_position : 0;
+        if (qItems.length > 0) {
+          var listWrap = document.createElement("div");
+          listWrap.className = "np-queue-group";
+          var firstUpcomingIdx = curPos > 0 ? 1 : 0;
+          var lastUpcomingIdx = qItems.length - 1;
 
-        qItems.forEach(function (qItem) {
-          var isCur = curPos > 0 && qItem.position === curPos;
-          var row = document.createElement("div");
-          row.className = "np-queue-row" + (isCur ? " is-current" : "");
+          qItems.forEach(function (qItem, idx) {
+            var isCur = curPos > 0 && qItem.position === curPos;
+            var row = document.createElement("div");
+            row.className = "np-queue-row" + (isCur ? " is-current" : "");
 
-          var posEl = document.createElement("span");
-          posEl.className = "np-queue-pos";
-          posEl.textContent = String(qItem.position);
-          row.appendChild(posEl);
+            var posEl = document.createElement("span");
+            posEl.className = "np-queue-pos";
+            posEl.textContent = String(qItem.position);
+            row.appendChild(posEl);
 
-          var info = document.createElement("div");
-          info.className = "np-queue-info";
+            var info = document.createElement("div");
+            info.className = "np-queue-info";
 
-          var nameEl = document.createElement("div");
-          nameEl.className = "np-queue-title";
-          nameEl.textContent = qItem.title || qItem.uri;
-          info.appendChild(nameEl);
+            var nameEl = document.createElement("div");
+            nameEl.className = "np-queue-title";
+            nameEl.textContent = qItem.title || qItem.uri;
+            info.appendChild(nameEl);
 
-          var subEl = document.createElement("div");
-          subEl.className = "np-queue-sub";
-          if (qItem.artist) {
-            var artSpan = document.createElement("span");
-            artSpan.textContent = qItem.artist;
-            subEl.appendChild(artSpan);
-          }
-          if (isCur) {
-            var nowPill = document.createElement("span");
-            nowPill.className = "pill playing";
-            nowPill.textContent = "Now";
-            subEl.appendChild(nowPill);
-          }
-          if (subEl.childNodes.length > 0) {
-            info.appendChild(subEl);
-          }
-          row.appendChild(info);
+            var subEl = document.createElement("div");
+            subEl.className = "np-queue-sub";
+            if (qItem.artist) {
+              var artSpan = document.createElement("span");
+              artSpan.textContent = qItem.artist;
+              subEl.appendChild(artSpan);
+            }
+            if (isCur) {
+              var nowPill = document.createElement("span");
+              nowPill.className = "pill playing";
+              nowPill.textContent = "Now";
+              subEl.appendChild(nowPill);
+            }
+            if (subEl.childNodes.length > 0) {
+              info.appendChild(subEl);
+            }
+            row.appendChild(info);
 
-          if (qItem.duration_ms > 0) {
-            var dur = document.createElement("span");
-            dur.className = "track-duration";
-            dur.textContent = formatDuration(qItem.duration_ms);
-            row.appendChild(dur);
-          }
+            if (qItem.duration_ms > 0) {
+              var dur = document.createElement("span");
+              dur.className = "track-duration";
+              dur.textContent = formatDuration(qItem.duration_ms);
+              row.appendChild(dur);
+            }
 
-          var rowActions = document.createElement("div");
-          rowActions.className = "np-queue-actions";
+            var rowActions = document.createElement("div");
+            rowActions.className = "np-queue-actions";
 
-          var playItemBtn = createIconButton({
-            icon: "play",
-            className: "btn-sm",
-            label: "Play " + (qItem.title || "track"),
-            title: "Play from here"
+            if (isManagedQueue && !isCur) {
+              var moveUpBtn = createIconButton({
+                icon: "chevron-up",
+                className: "btn-sm",
+                label: "Move " + (qItem.title || "track") + " up",
+                title: "Move up",
+                disabled: idx <= firstUpcomingIdx
+              });
+              moveUpBtn.addEventListener("click", function () {
+                triggerSonosQueueMove(group.coordinator_id, qItem.position, qItem.position - 1, moveUpBtn);
+              });
+
+              var moveDownBtn = createIconButton({
+                icon: "chevron-down",
+                className: "btn-sm",
+                label: "Move " + (qItem.title || "track") + " down",
+                title: "Move down",
+                disabled: idx >= lastUpcomingIdx
+              });
+              moveDownBtn.addEventListener("click", function () {
+                triggerSonosQueueMove(group.coordinator_id, qItem.position, qItem.position + 1, moveDownBtn);
+              });
+
+              rowActions.appendChild(moveUpBtn);
+              rowActions.appendChild(moveDownBtn);
+            }
+
+            var playItemBtn = createIconButton({
+              icon: "play",
+              className: "btn-sm",
+              label: "Play " + (qItem.title || "track"),
+              title: "Play from here"
+            });
+            playItemBtn.addEventListener("click", function () {
+              triggerSonosQueuePlay(group.coordinator_id, qItem.position);
+            });
+
+            var delItemBtn = createIconButton({
+              icon: "trash",
+              className: "btn-sm btn-icon-danger",
+              label: "Remove " + (qItem.title || "track") + " from queue",
+              title: "Remove from queue"
+            });
+            delItemBtn.addEventListener("click", function () {
+              triggerSonosQueueRemove(group.coordinator_id, qItem.position, delItemBtn);
+            });
+
+            rowActions.appendChild(playItemBtn);
+            rowActions.appendChild(delItemBtn);
+            row.appendChild(rowActions);
+            listWrap.appendChild(row);
           });
-          playItemBtn.addEventListener("click", function () {
-            triggerSonosQueuePlay(group.coordinator_id, qItem.position);
+          queuePanel.appendChild(listWrap);
+        } else {
+          var qpUpNextEmpty = document.createElement("div");
+          qpUpNextEmpty.className = "np-queue-empty";
+          qpUpNextEmpty.textContent = "Up Next is empty.";
+          queuePanel.appendChild(qpUpNextEmpty);
+        }
+
+        if (state.queueHistoryOpen && qHistory.length > 0) {
+          var histWrap = document.createElement("div");
+          histWrap.className = "np-queue-history-section";
+
+          var histLabel = document.createElement("div");
+          histLabel.className = "np-queue-section-label";
+          histLabel.textContent = "Played";
+          histWrap.appendChild(histLabel);
+
+          qHistory.forEach(function (hItem) {
+            var hRow = document.createElement("div");
+            hRow.className = "np-queue-row is-history";
+
+            var hInfo = document.createElement("div");
+            hInfo.className = "np-queue-info";
+
+            var hTitle = document.createElement("div");
+            hTitle.className = "np-queue-title";
+            hTitle.textContent = hItem.title || hItem.uri;
+            hInfo.appendChild(hTitle);
+
+            if (hItem.artist) {
+              var hSub = document.createElement("div");
+              hSub.className = "np-queue-sub";
+              var hArt = document.createElement("span");
+              hArt.textContent = hItem.artist;
+              hSub.appendChild(hArt);
+              hInfo.appendChild(hSub);
+            }
+            hRow.appendChild(hInfo);
+
+            if (hItem.duration_ms > 0) {
+              var hDur = document.createElement("span");
+              hDur.className = "track-duration";
+              hDur.textContent = formatDuration(hItem.duration_ms);
+              hRow.appendChild(hDur);
+            }
+
+            var hURI = hItem.spotify_uri || hItem.uri;
+            if (hURI) {
+              var replayBtn = createIconButton({
+                icon: "play",
+                className: "btn-sm",
+                label: "Play " + (hItem.title || "track"),
+                title: "Play"
+              });
+              replayBtn.addEventListener("click", function () {
+                triggerPlaySpotify({
+                  uri: hURI,
+                  name: hItem.title || "Track",
+                  subtitle: hItem.artist || "",
+                  image_url: hItem.album_art_uri || "",
+                  duration_ms: hItem.duration_ms || 0
+                }, "play", replayBtn, "");
+              });
+              var hActions = document.createElement("div");
+              hActions.className = "np-queue-actions";
+              hActions.appendChild(replayBtn);
+              hRow.appendChild(hActions);
+            }
+            histWrap.appendChild(hRow);
           });
 
-          var delItemBtn = createIconButton({
-            icon: "trash",
-            className: "btn-sm btn-icon-danger",
-            label: "Remove " + (qItem.title || "track") + " from queue",
-            title: "Remove from queue"
-          });
-          delItemBtn.addEventListener("click", function () {
-            triggerSonosQueueRemove(group.coordinator_id, qItem.position, delItemBtn);
-          });
-
-          rowActions.appendChild(playItemBtn);
-          rowActions.appendChild(delItemBtn);
-          row.appendChild(rowActions);
-          listWrap.appendChild(row);
-        });
-        queuePanel.appendChild(listWrap);
+          queuePanel.appendChild(histWrap);
+        }
       }
       container.appendChild(queuePanel);
     }
@@ -3414,7 +3795,9 @@
   handleSpotifyQueryNotifications();
   refreshHealth();
   loadState(false);
-  loadStations(false);
+  if (els.stationsList) {
+    loadStations(false);
+  }
   loadSpotifyStatus();
 
   setInterval(function () {
@@ -3422,7 +3805,7 @@
   }, 1000);
 
   setInterval(function () {
-    if (document.hidden || state.editingGroupCoordId || state.loadingState || state.seeking) {
+    if (document.hidden || state.editingGroupCoordId || state.loadingState || state.seeking || hasPendingVolume()) {
       return;
     }
     loadState(false);

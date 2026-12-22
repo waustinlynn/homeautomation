@@ -1,0 +1,911 @@
+{
+  "version": 1,
+  "targets": {
+    "RINCON_804AF2C2BE4A01400": {
+      "managed": true,
+      "current": {
+        "id": "q-1",
+        "uri": "spotify:track:0lizgQ7Qw35od7CYaoMBZb",
+        "title": "Santa Tell Me",
+        "artist": "Ariana Grande",
+        "album": "Santa Tell Me",
+        "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273a1db745e63940bc06985dea5",
+        "duration_ms": 204093
+      },
+      "up_next": [
+        {
+          "id": "q-2",
+          "uri": "spotify:track:3YZE5qDV7u1ZD1gZc47ZeR",
+          "title": "Underneath the Tree",
+          "artist": "Kelly Clarkson",
+          "album": "Wrapped In Red",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273bd7d6900edd4d3f7d0f160a1",
+          "duration_ms": 229638
+        },
+        {
+          "id": "q-3",
+          "uri": "spotify:track:0bYg9bo50gSsH3LtXe2SQn",
+          "title": "All I Want for Christmas Is You",
+          "artist": "Mariah Carey",
+          "album": "Merry Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273c0862332847213b151ffab31",
+          "duration_ms": 241562
+        },
+        {
+          "id": "q-4",
+          "uri": "spotify:track:2EjXfH91m7f8HiJN1yQg97",
+          "title": "Rockin' Around The Christmas Tree",
+          "artist": "Brenda Lee",
+          "album": "Merry Christmas From Brenda Lee",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2737845f74d6db14b400fa61cd3",
+          "duration_ms": 126266
+        },
+        {
+          "id": "q-5",
+          "uri": "spotify:track:6wn2nmFn3wDuiMldRiuRuL",
+          "title": "Last Christmas - Remastered",
+          "artist": "Wham!",
+          "album": "Twenty Five",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2730387e54a214e3ed5ff795956",
+          "duration_ms": 267160
+        },
+        {
+          "id": "q-6",
+          "uri": "spotify:track:5a1iz510sv2W9Dt1MvFd5R",
+          "title": "It's Beginning to Look a Lot like Christmas",
+          "artist": "Michael Bublé",
+          "album": "Christmas (Deluxe Special Edition)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273119e4094f07a8123b471ac1d",
+          "duration_ms": 206639
+        },
+        {
+          "id": "q-7",
+          "uri": "spotify:track:1LmkdWSxjCV7wKTPsCvYWN",
+          "title": "Winter Wonderland - Spotify Singles Holiday",
+          "artist": "Laufey",
+          "album": "Spotify Singles Holiday",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273d16831527ee5c1edd9327b78",
+          "duration_ms": 132800
+        },
+        {
+          "id": "q-8",
+          "uri": "spotify:track:3SjaE7SExrVnRZi45KXT3O",
+          "title": "You Make It Feel Like Christmas (with Blake Shelton)",
+          "artist": "Gwen Stefani, Blake Shelton",
+          "album": "You Make It Feel Like Christmas (Deluxe Edition - 2020)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2737b66011c60568cca5a2da9f5",
+          "duration_ms": 156773
+        },
+        {
+          "id": "q-9",
+          "uri": "spotify:track:2mvabkN1i2gLnGAPUVdwek",
+          "title": "Christmas Tree Farm",
+          "artist": "Taylor Swift",
+          "album": "Christmas Tree Farm",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273b550071a3fa8e03f6a83f313",
+          "duration_ms": 228026
+        },
+        {
+          "id": "q-10",
+          "uri": "spotify:track:7xapw9Oy21WpfEcib2ErSA",
+          "title": "Mistletoe",
+          "artist": "Justin Bieber",
+          "album": "Under The Mistletoe (Deluxe Edition)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273af0aff7f601df9ed6d2d531d",
+          "duration_ms": 182946
+        },
+        {
+          "id": "q-11",
+          "uri": "spotify:track:2O3MQ6H3gjrIWDcpeTrikT",
+          "title": "Santa, Can’t You Hear Me",
+          "artist": "Kelly Clarkson, Ariana Grande",
+          "album": "When Christmas Comes Around...",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27357f2f787970d13c57dfc7f4b",
+          "duration_ms": 242644
+        },
+        {
+          "id": "q-12",
+          "uri": "spotify:track:0YWUHZPJVg4iujddsJDwhM",
+          "title": "My Only Wish (This Year)",
+          "artist": "Britney Spears",
+          "album": "My Only Wish (This Year)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27316ed688a08ecd351560f4566",
+          "duration_ms": 255293
+        },
+        {
+          "id": "q-13",
+          "uri": "spotify:track:0HZk0QsXPhMNAWNDR3rYE8",
+          "title": "Hallelujah",
+          "artist": "Pentatonix",
+          "album": "A Pentatonix Christmas Deluxe",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2734170bf990141a556b4dc3b90",
+          "duration_ms": 268937
+        },
+        {
+          "id": "q-14",
+          "uri": "spotify:track:1OjmlSFuzYflWjSMTCyTJv",
+          "title": "Like It's Christmas",
+          "artist": "Jonas Brothers",
+          "album": "Like It's Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273e393950ed26cf61970d1e798",
+          "duration_ms": 200880
+        },
+        {
+          "id": "q-15",
+          "uri": "spotify:track:7enVhl0fuHvQ4ErXvAXYIH",
+          "title": "Sleigh Ride",
+          "artist": "Miley Cyrus",
+          "album": "Spotify Singles - Holiday",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273372cd9cefda2a6d3d11428fc",
+          "duration_ms": 184952
+        },
+        {
+          "id": "q-16",
+          "uri": "spotify:track:78pn8k7RogKo2oxl0DyX6d",
+          "title": "One More Sleep",
+          "artist": "Leona Lewis",
+          "album": "Christmas, With Love",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273b9eeb2705c983089c2412a80",
+          "duration_ms": 239586
+        },
+        {
+          "id": "q-17",
+          "uri": "spotify:track:0Nzivfp90nH1WCPAMm7PV4",
+          "title": "River",
+          "artist": "Olivia Rodrigo",
+          "album": "High School Musical: The Musical: The Holiday Special (Original Soundtrack)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2739cf92661eefa8e61a06af0be",
+          "duration_ms": 202075
+        },
+        {
+          "id": "q-18",
+          "uri": "spotify:track:5mi0HQrZMhRb2MRdFiUP6v",
+          "title": "santa doesn’t know you like i do",
+          "artist": "Sabrina Carpenter",
+          "album": "fruitcake",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2734114a7fb3bf4ed0bf4934b43",
+          "duration_ms": 189753
+        },
+        {
+          "id": "q-19",
+          "uri": "spotify:track:4v9WbaxW8HdjqfUiWYWsII",
+          "title": "Merry Christmas, Happy Holidays",
+          "artist": "*NSYNC",
+          "album": "Home For Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273ad88195f11e14785ebe8f6b8",
+          "duration_ms": 255306
+        },
+        {
+          "id": "q-20",
+          "uri": "spotify:track:3BwbSLW4YtIGkhCNFsHu52",
+          "title": "Snowman - Sped Up Version",
+          "artist": "Sia, sped up nightcore",
+          "album": "Snowman (Sped Up Version)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273959881de82da0cb56706c548",
+          "duration_ms": 137578
+        },
+        {
+          "id": "q-21",
+          "uri": "spotify:track:1wmPiEINk0ig3Q0Cit7Anh",
+          "title": "I Don't Need It To Be Christmas At All",
+          "artist": "Matt Rogers",
+          "album": "Have You Heard of Christmas?",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2739792e89c5d7d47a18c174146",
+          "duration_ms": 185557
+        },
+        {
+          "id": "q-22",
+          "uri": "spotify:track:6tjituizSxwSmBB5vtgHZE",
+          "title": "Holly Jolly Christmas",
+          "artist": "Michael Bublé",
+          "album": "Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273811d5066c4493519176fb687",
+          "duration_ms": 119786
+        },
+        {
+          "id": "q-23",
+          "uri": "spotify:track:1Ri9P0ZPrqr6h0REDRdJBd",
+          "title": "Oh Santa! (feat. Ariana Grande \u0026 Jennifer Hudson)",
+          "artist": "Mariah Carey, Ariana Grande, Jennifer Hudson",
+          "album": "Oh Santa! (feat. Ariana Grande \u0026 Jennifer Hudson)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2736f4ab591880ae7ed8e114d15",
+          "duration_ms": 200469
+        },
+        {
+          "id": "q-24",
+          "uri": "spotify:track:7Ao5aouOwI94DuwcXa5X1i",
+          "title": "Jingle Bell Rock -Spotify Singles Holiday",
+          "artist": "MisterWives",
+          "album": "Jingle Bell Rock -Spotify Singles Holiday",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273b71e66c9f407a8891f931474",
+          "duration_ms": 142893
+        },
+        {
+          "id": "q-25",
+          "uri": "spotify:track:3bq7dXN7arTdaq8mmKXxob",
+          "title": "Love to Keep Me Warm",
+          "artist": "Laufey, dodie",
+          "album": "Love to Keep Me Warm",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2738cbed24951bdaba9b975e398",
+          "duration_ms": 158133
+        },
+        {
+          "id": "q-26",
+          "uri": "spotify:track:2ljUUoqlnRUGGa7bmpvevC",
+          "title": "DJ Play A Christmas Song",
+          "artist": "Cher",
+          "album": "DJ Play A Christmas Song",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273ca05b9572fe6a6a7b23e6c91",
+          "duration_ms": 209106
+        },
+        {
+          "id": "q-27",
+          "uri": "spotify:track:1O2ymfIOPUz7RLzjDCnCWv",
+          "title": "Christmas Wrapping",
+          "artist": "Spice Girls",
+          "album": "Goodbye",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273b358a6db65be9f49cc394c69",
+          "duration_ms": 257933
+        },
+        {
+          "id": "q-28",
+          "uri": "spotify:track:3cZRpCsi78sk2u4XW0vosp",
+          "title": "Please Come Home For Christmas",
+          "artist": "Ryland James",
+          "album": "Please Come Home For Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2732036763a5383973a4531444b",
+          "duration_ms": 197093
+        },
+        {
+          "id": "q-29",
+          "uri": "spotify:track:5glU2EWqa5hpYqGPboSNjV",
+          "title": "Kid On Christmas (feat. Meghan Trainor)",
+          "artist": "Pentatonix, Meghan Trainor",
+          "album": "Holidays Around the World",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273591420abf19c60fd60ae001b",
+          "duration_ms": 202602
+        },
+        {
+          "id": "q-30",
+          "uri": "spotify:track:3fiUXmUY9DZczfqMwGP3l0",
+          "title": "I'll Be Home for Christmas (feat. Jonathan Groff)",
+          "artist": "Lea Michele, Jonathan Groff",
+          "album": "Christmas in The City",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2730b8f447bf58af1b22056258d",
+          "duration_ms": 193586
+        },
+        {
+          "id": "q-31",
+          "uri": "spotify:track:1rRb8IFx7OYqlZnt6ag7cP",
+          "title": "Silent Night",
+          "artist": "Teddy Swims",
+          "album": "A Very Teddy Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273ec399284dc09c328d7a901aa",
+          "duration_ms": 251359
+        },
+        {
+          "id": "q-32",
+          "uri": "spotify:track:6TXAjof8V0Gr4zFoY00zHR",
+          "title": "You’re A Mean One, Mr. Grinch",
+          "artist": "Lindsey Stirling, Sabrina Carpenter",
+          "album": "Warmer In The Winter (Deluxe Edition)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273b4a35e290c22d73c16df1f7b",
+          "duration_ms": 166133
+        },
+        {
+          "id": "q-33",
+          "uri": "spotify:track:2ZAEbbKPNf1Wv1fifB2nyd",
+          "title": "You Deserve It All",
+          "artist": "John Legend",
+          "album": "You Deserve It All",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273bed9e815335bbc29d517551c",
+          "duration_ms": 198626
+        },
+        {
+          "id": "q-34",
+          "uri": "spotify:track:3bH2Eu9A9ymI4UnGHRmoXg",
+          "title": "Merry Christmas",
+          "artist": "Ed Sheeran, Elton John",
+          "album": "Merry Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2734ff915c9d30f389fa1742d04",
+          "duration_ms": 208546
+        },
+        {
+          "id": "q-35",
+          "uri": "spotify:track:1QLZKzC2pjP4ySf4ALrNhm",
+          "title": "Christmas Without You",
+          "artist": "Ava Max",
+          "album": "Christmas Without You",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2731c9957793d7f7c2417e123eb",
+          "duration_ms": 169245
+        },
+        {
+          "id": "q-36",
+          "uri": "spotify:track:5zqzV32ifPJ9XhqfyjYrBy",
+          "title": "Dear Santa",
+          "artist": "OneRepublic",
+          "album": "Dear Santa",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2737861237400b8efe4fac0b4c6",
+          "duration_ms": 169732
+        },
+        {
+          "id": "q-37",
+          "uri": "spotify:track:5MPd7GzOkGRoFBaSqmqiSL",
+          "title": "What Christmas Means To Me",
+          "artist": "Hanson",
+          "album": "Snowed In",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273cb0c20c55d1d513d0f1421be",
+          "duration_ms": 223133
+        },
+        {
+          "id": "q-38",
+          "uri": "spotify:track:5547x0ZawobhfSeh2QKAca",
+          "title": "O Holy Night",
+          "artist": "Céline Dion",
+          "album": "These are Special Times",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2733095cc2cb7ce3079685d4787",
+          "duration_ms": 320760
+        },
+        {
+          "id": "q-39",
+          "uri": "spotify:track:2UOmGbjOCNrnpnujfgjGKS",
+          "title": "Christmas Dreaming",
+          "artist": "Laufey",
+          "album": "A Very Laufey Holiday!",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27387a50118ad71b0df8fa51d16",
+          "duration_ms": 153226
+        },
+        {
+          "id": "q-40",
+          "uri": "spotify:track:1Qi2wh8fFgDV7tl4Sj3f2K",
+          "title": "Have Yourself A Merry Little Christmas",
+          "artist": "Sam Smith",
+          "album": "Have Yourself A Merry Little Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273340f355a2a27e941a30dda56",
+          "duration_ms": 170964
+        },
+        {
+          "id": "q-41",
+          "uri": "spotify:track:6V5MkZb6BkvfcppHRO8zvf",
+          "title": "Hard Candy Christmas",
+          "artist": "Ralph",
+          "album": "Hard Candy Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2739e7a540c06e175567599fed3",
+          "duration_ms": 208800
+        },
+        {
+          "id": "q-42",
+          "uri": "spotify:track:54H84HFq1hUDEOcYxbTjrL",
+          "title": "Christmas (Baby Please Come Home)",
+          "artist": "Caylee Hammack",
+          "album": "Christmas (Baby Please Come Home)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273d95f8a4cc7571339890408ab",
+          "duration_ms": 162840
+        },
+        {
+          "id": "q-43",
+          "uri": "spotify:track:51ENvfID6cZE2i08sqy7as",
+          "title": "Ring Out The Bells",
+          "artist": "Sarah Connor",
+          "album": "Not So Silent Night (The Cozy Edition)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2737a75a1b22f4e02bd0a0b2c7e",
+          "duration_ms": 239706
+        },
+        {
+          "id": "q-44",
+          "uri": "spotify:track:06b5RW4WE4wa0rr62PMA7s",
+          "title": "Back Home For Christmas",
+          "artist": "Mimi Webb",
+          "album": "Back Home For Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2735ba97cfbf014dc770ad89c94",
+          "duration_ms": 215526
+        },
+        {
+          "id": "q-45",
+          "uri": "spotify:track:02FaKXXL7KUtRc7K0k54tL",
+          "title": "Cozy Little Christmas",
+          "artist": "Katy Perry",
+          "album": "Cozy Little Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273b24ac6c9632013d83ee90876",
+          "duration_ms": 182520
+        },
+        {
+          "id": "q-46",
+          "uri": "spotify:track:065CI94mu3IZwqPU4BX4Cb",
+          "title": "Christmas the Whole Year Round",
+          "artist": "Sabrina Carpenter",
+          "album": "Christmas the Whole Year Round",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27312a5667be1297558fda6c0e1",
+          "duration_ms": 179426
+        },
+        {
+          "id": "q-47",
+          "uri": "spotify:track:6fE2Kjwd5Fh2xF9IeuiOY4",
+          "title": "Don't Give Your Heart Away for Christmas",
+          "artist": "Alexander Stewart",
+          "album": "Don't Give Your Heart Away for Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27321af532431bc42c4d1d0f41d",
+          "duration_ms": 134307
+        },
+        {
+          "id": "q-48",
+          "uri": "spotify:track:49k6iIn3ceIhyeFNSQChQh",
+          "title": "Christmas Time",
+          "artist": "Christina Aguilera",
+          "album": "My Kind Of Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273a5e37762542376c49d498036",
+          "duration_ms": 241600
+        },
+        {
+          "id": "q-49",
+          "uri": "spotify:track:69ICDnEzZqopqoQ7LG2e2u",
+          "title": "This Christmas",
+          "artist": "Tyler Shaw",
+          "album": "This Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273a1e3a5b4904c815daed8f0a3",
+          "duration_ms": 147673
+        },
+        {
+          "id": "q-50",
+          "uri": "spotify:track:4xjKPpeWbUCgQo6VnJLHZB",
+          "title": "It's the Most Wonderful Time of the Year",
+          "artist": "Kylie Minogue",
+          "album": "Kylie Christmas (Snow Queen Edition)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2730ce581f45e8be36196b69737",
+          "duration_ms": 164866
+        },
+        {
+          "id": "q-51",
+          "uri": "spotify:track:6W65jVdn0JtttcvFN1KppC",
+          "title": "Merry Christmas Darling - Single Version",
+          "artist": "Carpenters",
+          "album": "The Essential Collection (1965-1997)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273c84bd71d337d7c4675d73a2d",
+          "duration_ms": 185906
+        },
+        {
+          "id": "q-52",
+          "uri": "spotify:track:398egUWDwedHWTPQmlel9E",
+          "title": "Please Santa Please",
+          "artist": "Pentatonix",
+          "album": "The Greatest Christmas Hits",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2731d6570533d1cabbeb68a21b4",
+          "duration_ms": 197344
+        },
+        {
+          "id": "q-53",
+          "uri": "spotify:track:2ZiKXOsDvx9TfXIJT5cZGN",
+          "title": "Holiday Party",
+          "artist": "Dan + Shay",
+          "album": "Holiday Party",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27388e62948ee9edf879ede35d9",
+          "duration_ms": 181026
+        },
+        {
+          "id": "q-54",
+          "uri": "spotify:track:0yHmaiDRUkiQcl0heatewy",
+          "title": "Christmas Time Is Here",
+          "artist": "Tori Kelly",
+          "album": "A Tori Kelly Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273e9ab3f27a7d98e1a5d3bb1be",
+          "duration_ms": 183547
+        },
+        {
+          "id": "q-55",
+          "uri": "spotify:track:3axLCXlw1dxiQQHeU6VlqO",
+          "title": "Christmas in New York",
+          "artist": "Backstreet Boys",
+          "album": "A Very Backstreet Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27380292d6dcfe36110906f5f89",
+          "duration_ms": 273395
+        },
+        {
+          "id": "q-56",
+          "uri": "spotify:track:11P4sSu6BH2lAbWk1sL6cK",
+          "title": "Step Into Christmas - Remastered 1995",
+          "artist": "Elton John",
+          "album": "Caribou (Remastered 1995)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27368f5959744717483eed212b2",
+          "duration_ms": 272333
+        },
+        {
+          "id": "q-57",
+          "uri": "spotify:track:1tGlu4k3SPA1kHVSpDSo3u",
+          "title": "Wrap Me Up",
+          "artist": "Jimmy Fallon, Meghan Trainor",
+          "album": "Wrap Me Up",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273102f90a1e5d5074b52bb931d",
+          "duration_ms": 148027
+        },
+        {
+          "id": "q-58",
+          "uri": "spotify:track:2CIQP9j2Q8Qlm9HMCKGERh",
+          "title": "Christmas Everyday",
+          "artist": "Brandy",
+          "album": "Christmas With Brandy",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273eb174c727a7d831249170755",
+          "duration_ms": 206851
+        },
+        {
+          "id": "q-59",
+          "uri": "spotify:track:6RS6rcjnWrdfVuu2U2W2dj",
+          "title": "Make It To Christmas",
+          "artist": "Alessia Cara",
+          "album": "Make It To Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27378585cace60cda0ccc2e49fb",
+          "duration_ms": 211013
+        },
+        {
+          "id": "q-60",
+          "uri": "spotify:track:2Ysi49tRdVH74d1Cnc4o94",
+          "title": "Man With The Bag",
+          "artist": "Jessie J",
+          "album": "This Christmas Day",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2739d20f60a968e6a742c74cdcc",
+          "duration_ms": 163560
+        },
+        {
+          "id": "q-61",
+          "uri": "spotify:track:0BZQBuRR8NN4NweUyw68Vj",
+          "title": "Candy Cane Kisses",
+          "artist": "Lyn Lapid",
+          "album": "XMAS 01",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273d649453684c746e0f576c18c",
+          "duration_ms": 133158
+        },
+        {
+          "id": "q-62",
+          "uri": "spotify:track:6s2wpWPFPAgKg2LXxi1Oee",
+          "title": "Santa Claus Is Comin' to Town - Live at C.W. Post College, Greenvale, NY - December 1975",
+          "artist": "Bruce Springsteen",
+          "album": "Santa Claus Is Comin' to Town (Live at C.W. Post College, Greenvale, NY - December 1975)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2736a68798b2ac41fde44823eb5",
+          "duration_ms": 267600
+        },
+        {
+          "id": "q-63",
+          "uri": "spotify:track:4dFtIGQBrYjiskk7fN5Wmx",
+          "title": "Glittery - From The Kacey Musgraves Christmas Show",
+          "artist": "Kacey Musgraves, Troye Sivan",
+          "album": "The Kacey Musgraves Christmas Show",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273fd08c2c764af538c37bc17e7",
+          "duration_ms": 143467
+        },
+        {
+          "id": "q-64",
+          "uri": "spotify:track:3LOfU1kaplBBNd2jeiGa0N",
+          "title": "My Kind Of Present",
+          "artist": "Meghan Trainor",
+          "album": "A Very Trainor Christmas (Deluxe)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273cdf21f0aa4497fa89e83bbc6",
+          "duration_ms": 161013
+        },
+        {
+          "id": "q-65",
+          "uri": "spotify:track:04vLj9QUXoKdRlsp3gkURo",
+          "title": "Mele Kalikimaka (Merry Christmas)",
+          "artist": "Bing Crosby, The Andrews Sisters",
+          "album": "White Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2738004cd6b343732b0e1e666f5",
+          "duration_ms": 175333
+        },
+        {
+          "id": "q-66",
+          "uri": "spotify:track:796k6Hy4NnPq2TSBieDIwH",
+          "title": "Jolly Old Saint Nicholas",
+          "artist": "Caveboy",
+          "album": "Jolly Old Saint Nicholas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2731adb044994aefe23a3a17c0b",
+          "duration_ms": 131470
+        },
+        {
+          "id": "q-67",
+          "uri": "spotify:track:67ss3RFo9MIjrdJcyINI0w",
+          "title": "Thank You Note",
+          "artist": "salem ilese",
+          "album": "Thank You Note",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27377ff88906e7c2a0fb372c8f1",
+          "duration_ms": 156265
+        },
+        {
+          "id": "q-68",
+          "uri": "spotify:track:27RYrbL6S02LNVhDWVl38b",
+          "title": "Happy Xmas (War Is Over) - Remastered 2010",
+          "artist": "John Lennon, Yoko Ono",
+          "album": "Signature Box",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27361a389971d7842d02b0623ab",
+          "duration_ms": 214333
+        },
+        {
+          "id": "q-69",
+          "uri": "spotify:track:4zHDuDQx8dcWVmVVtyIzRO",
+          "title": "Christmas Isn't Canceled (Just You)",
+          "artist": "Kelly Clarkson",
+          "album": "When Christmas Comes Around...",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27357f2f787970d13c57dfc7f4b",
+          "duration_ms": 231549
+        },
+        {
+          "id": "q-70",
+          "uri": "spotify:track:3Fi1Omhrp7yzJOCbhzhpLk",
+          "title": "Mary's Boy Child",
+          "artist": "Boney M.",
+          "album": "Fantastic Boney M.",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273971c4d717b2be5b04b1ec8fd",
+          "duration_ms": 270440
+        },
+        {
+          "id": "q-71",
+          "uri": "spotify:track:1N1ZpYUJc9fwrqk53FGgWv",
+          "title": "Santa's Coming for Us",
+          "artist": "Sia",
+          "album": "Everyday Is Christmas (Deluxe Edition)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273a75e532b61dac3ddafd022ef",
+          "duration_ms": 206539
+        },
+        {
+          "id": "q-72",
+          "uri": "spotify:track:4Yg2w0P29BBBMixyeNjDtj",
+          "title": "Do They Know It's Christmas? - 1984 Version",
+          "artist": "Band Aid",
+          "album": "Do They Know It’s Christmas?",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273d549b09f0264901929eaa6e8",
+          "duration_ms": 222533
+        },
+        {
+          "id": "q-73",
+          "uri": "spotify:track:2nZq5WQOW4FEPxCVTdNGfB",
+          "title": "Kissin' In The Cold",
+          "artist": "JP Saxe, Julia Michaels",
+          "album": "Kissin' In The Cold",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27399f53eed93688e9fb56960c8",
+          "duration_ms": 224083
+        },
+        {
+          "id": "q-74",
+          "uri": "spotify:track:1Cth2nNUYYfCiSoIei6rCi",
+          "title": "HERE (For Christmas)",
+          "artist": "Lukas Graham",
+          "album": "HERE (For Christmas)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273ca0419876f3b8e72a46bf131",
+          "duration_ms": 240689
+        },
+        {
+          "id": "q-75",
+          "uri": "spotify:track:6YJdPrH3i2POzu7hdHIRrb",
+          "title": "Santa Baby",
+          "artist": "Ariana Grande, Liz Gillies",
+          "album": "Christmas Kisses",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2730c053ee476f7ce576369241e",
+          "duration_ms": 170933
+        },
+        {
+          "id": "q-76",
+          "uri": "spotify:track:3BhlC2eX8obANfmLEwo1ia",
+          "title": "Let It Snow (with Babyface)",
+          "artist": "Tori Kelly, Babyface",
+          "album": "Let It Snow (with Babyface)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273228d485862c55521b74db921",
+          "duration_ms": 118394
+        },
+        {
+          "id": "q-77",
+          "uri": "spotify:track:6ufGxYHEaHNoF3Wvr3xMuj",
+          "title": "White Christmas",
+          "artist": "OneRepublic",
+          "album": "White Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27362f45bae358db2689aff405f",
+          "duration_ms": 126513
+        },
+        {
+          "id": "q-78",
+          "uri": "spotify:track:2cUW96AVns2GoEO3DWGo8v",
+          "title": "The Christmas Song (Chestnuts Roasting On An Open Fire)",
+          "artist": "John Legend",
+          "album": "A Legendary Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2730e9f1f0031a5d063bd4325eb",
+          "duration_ms": 255893
+        },
+        {
+          "id": "q-79",
+          "uri": "spotify:track:1SV1fxF65n9NhRHp3KlBuu",
+          "title": "Wonderful Christmastime - Edited Version / Remastered 2011",
+          "artist": "Paul McCartney",
+          "album": "McCartney II (Special Edition)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2733cef016d13d82873d45af84a",
+          "duration_ms": 227653
+        },
+        {
+          "id": "q-80",
+          "uri": "spotify:track:5umJVEAPT2SocCoB99ZoaH",
+          "title": "Do You Hear What I Hear?",
+          "artist": "Whitney Houston",
+          "album": "Exhale",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273dd0d416a97c089ddaa007968",
+          "duration_ms": 212400
+        },
+        {
+          "id": "q-81",
+          "uri": "spotify:track:3DzYn4QDEQcyLMD1DQTbYw",
+          "title": "My Favorite Things",
+          "artist": "Kelly Clarkson",
+          "album": "Wrapped In Red",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273bd7d6900edd4d3f7d0f160a1",
+          "duration_ms": 169084
+        },
+        {
+          "id": "q-82",
+          "uri": "spotify:track:1OlYVHLE9GZ32CxmWVC0on",
+          "title": "Another Year",
+          "artist": "FINNEAS",
+          "album": "Another Year",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273f227448d24b681f81ac9de71",
+          "duration_ms": 256648
+        },
+        {
+          "id": "q-83",
+          "uri": "spotify:track:6brLwOYFXw7rkGOcLntcPZ",
+          "title": "merry christmas darling",
+          "artist": "Christina Perri",
+          "album": "a very merry perri christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27313335583e07f47840d2fcf98",
+          "duration_ms": 198640
+        },
+        {
+          "id": "q-84",
+          "uri": "spotify:track:3rjZ8FQGGSBzQDVevAsDZ6",
+          "title": "Jingle Bell Rock",
+          "artist": "Jim Boothe, Joe Beal, Jo Beal, Inge Sunde, Noteservice Wind Ensemble",
+          "album": "Reet Petite - New Music for Flexible Instrumentation - Demo Tracks 2016-2017",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2738dc2293204ab999264f4628a",
+          "duration_ms": 149597
+        },
+        {
+          "id": "q-85",
+          "uri": "spotify:track:6HQFPItDJGrzKP6NwhlKsb",
+          "title": "Carol of the Bells",
+          "artist": "Kölner Jugendchor St. Stephan",
+          "album": "Sing Halleluja",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273a3b96748028a99df52bdfd99",
+          "duration_ms": 209293
+        },
+        {
+          "id": "q-86",
+          "uri": "spotify:track:3C5X3TE5feQ482zwMf1tcy",
+          "title": "Home For The Holidays",
+          "artist": "Pentatonix",
+          "album": "Evergreen",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273c9c27016e8450ef4c3bd0aee",
+          "duration_ms": 156295
+        },
+        {
+          "id": "q-87",
+          "uri": "spotify:track:703fzperBa4pQsFYAANQZf",
+          "title": "Have Yourself a Merry Little Christmas (feat. Frank Sinatra)",
+          "artist": "Sol Kaplan, Frank Sinatra",
+          "album": "The Victors (Original Motion Picture Soundtrack)",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273ab4f1a78198527c0c8e0c8f4",
+          "duration_ms": 215760
+        },
+        {
+          "id": "q-88",
+          "uri": "spotify:track:7fu9Qxb3dloPFtIDAlmPRx",
+          "title": "We Wish You A Merry Christmas",
+          "artist": "Pentatonix",
+          "album": "Evergreen",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273c9c27016e8450ef4c3bd0aee",
+          "duration_ms": 136169
+        },
+        {
+          "id": "q-89",
+          "uri": "spotify:track:7ErAMg7UErMLbSIoO80dOc",
+          "title": "Baby It's Cold Outside",
+          "artist": "Tria Bascon, Jose Mari Chan",
+          "album": "Wanderlust",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273e6528fe1bfa5e91ada5413da",
+          "duration_ms": 169848
+        },
+        {
+          "id": "q-90",
+          "uri": "spotify:track:6Q6o6raf5jWBTmu2Gapcrk",
+          "title": "Its Beginning to Look a Lot Like Christmas",
+          "artist": "Alexander Thoma",
+          "album": "When the World Was Young",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27346285336c80a029387d5fc06",
+          "duration_ms": 206146
+        },
+        {
+          "id": "q-91",
+          "uri": "spotify:track:4zjrdI0IuLwjvdYM4TUlxe",
+          "title": "Have Yourself A Merry Little Christmas",
+          "artist": "Frank Sinatra",
+          "album": "Ultimate Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273292a3767391b5767f95e708f",
+          "duration_ms": 238146
+        },
+        {
+          "id": "q-92",
+          "uri": "spotify:track:6syO6UTl8QiiWADJy3Uy2d",
+          "title": "Santa Claus Is Coming To Town",
+          "artist": "Frank Sinatra",
+          "album": "Ultimate Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273292a3767391b5767f95e708f",
+          "duration_ms": 134826
+        },
+        {
+          "id": "q-93",
+          "uri": "spotify:track:2BLwLAc1swTc4TC7K3J506",
+          "title": "Hark! The Herald Angels Sing - Remastered 1999",
+          "artist": "Frank Sinatra",
+          "album": "A Jolly Christmas From Frank Sinatra",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27394fd2e614d0862bdd2592594",
+          "duration_ms": 141040
+        },
+        {
+          "id": "q-94",
+          "uri": "spotify:track:0SUKNXEqZnRw7g0NO139FM",
+          "title": "Let It Snow! Let It Snow! Let It Snow! (with The B. Swanson Quartet)",
+          "artist": "Frank Sinatra, B. Swanson Quartet",
+          "album": "The Classic Christmas Album",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b2732e1e77d6acadd7e238d7bc42",
+          "duration_ms": 155586
+        },
+        {
+          "id": "q-95",
+          "uri": "spotify:track:4KV9bM7a1KDc7b7OakFZic",
+          "title": "Jingle Bells",
+          "artist": "Frank Sinatra",
+          "album": "Ultimate Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273292a3767391b5767f95e708f",
+          "duration_ms": 122160
+        },
+        {
+          "id": "q-96",
+          "uri": "spotify:track:0CQlHQNolWHDk2Mpk919Uv",
+          "title": "I Believe",
+          "artist": "Frank Sinatra",
+          "album": "Frank Sinatra: The Complete Capitol Singles Collection",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27365cf01584388657bd8bc1035",
+          "duration_ms": 151173
+        },
+        {
+          "id": "q-97",
+          "uri": "spotify:track:6eg2f6xomaIwtGsov9HWHr",
+          "title": "We Wish You The Merriest",
+          "artist": "Frank Sinatra, Bing Crosby, Fred Waring \u0026 His Pennsylvanians",
+          "album": "The Christmas Collection",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273f9cdbd375811b4b16516c811",
+          "duration_ms": 135013
+        },
+        {
+          "id": "q-98",
+          "uri": "spotify:track:22QCa4nqxWeprlEmK7C4ye",
+          "title": "Silent Night",
+          "artist": "Frank Sinatra",
+          "album": "Christmas",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b273b037583e1b1a897ec49488a1",
+          "duration_ms": 146600
+        },
+        {
+          "id": "q-99",
+          "uri": "spotify:track:1FcxOJucFpQRIV0yVwYq4D",
+          "title": "It Came Upon A Midnight Clear - Remastered 1999",
+          "artist": "Frank Sinatra",
+          "album": "A Jolly Christmas From Frank Sinatra",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27394fd2e614d0862bdd2592594",
+          "duration_ms": 168933
+        },
+        {
+          "id": "q-100",
+          "uri": "spotify:track:7uhWhGcR3kn9czLKlbO46q",
+          "title": "The Christmas Song (Merry Christmas To You) - Remastered 1999",
+          "artist": "Frank Sinatra",
+          "album": "A Jolly Christmas From Frank Sinatra",
+          "album_art_uri": "https://i.scdn.co/image/ab67616d0000b27394fd2e614d0862bdd2592594",
+          "duration_ms": 206666
+        }
+      ],
+      "repeat": "off"
+    }
+  }
+}

@@ -89,7 +89,11 @@ func spotifyServiceDesc(sid int) string {
 }
 
 func buildSonosSpotifyMedia(ref SpotifyRef, title string, acct spotifyAccount) (uri, metadata string) {
-	cleanTitle := strings.TrimSpace(title)
+	return buildSonosSpotifyTrackMedia(ref, SpotifyTrack{Title: title}, acct)
+}
+
+func buildSonosSpotifyTrackMedia(ref SpotifyRef, tr SpotifyTrack, acct spotifyAccount) (uri, metadata string) {
+	cleanTitle := strings.TrimSpace(tr.Title)
 	if cleanTitle == "" {
 		cleanTitle = "Spotify " + ref.Kind
 	}
@@ -115,6 +119,18 @@ func buildSonosSpotifyMedia(ref SpotifyRef, title string, acct spotifyAccount) (
 		upnpClass = "object.item.audioItem.musicTrack"
 	}
 
+	var extra strings.Builder
+	if artist := strings.TrimSpace(tr.Artist); artist != "" {
+		extra.WriteString("<dc:creator>")
+		extra.WriteString(xmlEscape(artist))
+		extra.WriteString("</dc:creator>")
+	}
+	if album := strings.TrimSpace(tr.Album); album != "" {
+		extra.WriteString("<upnp:album>")
+		extra.WriteString(xmlEscape(album))
+		extra.WriteString("</upnp:album>")
+	}
+
 	metadata = fmt.Sprintf(
 		`<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" `+
 			`xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" `+
@@ -122,10 +138,11 @@ func buildSonosSpotifyMedia(ref SpotifyRef, title string, acct spotifyAccount) (
 			`xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/">`+
 			`<item id="%s" restricted="true">`+
 			`<dc:title>%s</dc:title>`+
+			`%s`+
 			`<upnp:class>%s</upnp:class>`+
 			`<desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">%s</desc>`+
 			`</item></DIDL-Lite>`,
-		xmlEscape(itemID), xmlEscape(cleanTitle), upnpClass, xmlEscape(desc),
+		xmlEscape(itemID), xmlEscape(cleanTitle), extra.String(), upnpClass, xmlEscape(desc),
 	)
 	return uri, metadata
 }

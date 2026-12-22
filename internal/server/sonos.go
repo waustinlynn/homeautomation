@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/waustinlynn/homeautomation/internal/queue"
 	"github.com/waustinlynn/homeautomation/internal/sonos"
 )
 
@@ -19,12 +20,14 @@ type SonosService interface {
 	PlayStation(ctx context.Context, speakerID, stationID string) error
 	PlaySpotify(ctx context.Context, speakerID, spotifyURI, title string, queueOnly, shuffle bool) error
 	PlaySpotifyTracks(ctx context.Context, speakerID string, tracks []sonos.SpotifyTrack, queueOnly, shuffle bool) (int, error)
+	EnqueueSpotifyTracksNext(ctx context.Context, speakerID string, tracks []sonos.SpotifyTrack) (int, error)
 	ControlPlayback(ctx context.Context, speakerID, action string) error
 	SetPlayMode(ctx context.Context, speakerID, playMode string) error
 	Seek(ctx context.Context, speakerID string, positionMs int64) error
 	GetQueue(ctx context.Context, speakerID string) (sonos.Queue, error)
 	PlayQueueTrack(ctx context.Context, speakerID string, position int) error
 	RemoveQueueTrack(ctx context.Context, speakerID string, position int) error
+	MoveQueueTrack(ctx context.Context, speakerID string, fromPos, toPos int) error
 	ClearQueue(ctx context.Context, speakerID string) error
 	SetVolume(ctx context.Context, speakerID string, volume int) error
 	JoinGroup(ctx context.Context, speakerID, targetID string) (sonos.State, error)
@@ -88,6 +91,12 @@ type sonosSeekRequest struct {
 type sonosQueuePositionRequest struct {
 	SpeakerID string `json:"speaker_id"`
 	Position  *int   `json:"position"`
+}
+
+type sonosQueueMoveRequest struct {
+	SpeakerID    string `json:"speaker_id"`
+	FromPosition *int   `json:"from_position"`
+	ToPosition   *int   `json:"to_position"`
 }
 
 type sonosQueueClearRequest struct {
@@ -275,6 +284,25 @@ func registerSonosRoutes(mux *http.ServeMux, svc SonosService, logger *slog.Logg
 		writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok"}, logger)
 	})
 
+	mux.HandleFunc("POST /api/sonos/queue/move", func(w http.ResponseWriter, r *http.Request) {
+		if !requireSvc(w) {
+			return
+		}
+		var req sonosQueueMoveRequest
+		if !decodeJSONBody(w, r, &req, logger) {
+			return
+		}
+		if req.FromPosition == nil || req.ToPosition == nil {
+			writeJSON(w, http.StatusBadRequest, apiErrorResponse{Error: "from_position and to_position are required"}, logger)
+			return
+		}
+		if err := svc.MoveQueueTrack(r.Context(), req.SpeakerID, *req.FromPosition, *req.ToPosition); err != nil {
+			writeSonosError(w, logger, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, statusOKResponse{Status: "ok"}, logger)
+	})
+
 	mux.HandleFunc("POST /api/sonos/queue/clear", func(w http.ResponseWriter, r *http.Request) {
 		if !requireSvc(w) {
 			return
@@ -372,7 +400,7 @@ func writeSonosError(w http.ResponseWriter, logger *slog.Logger, err error) {
 	status := http.StatusBadGateway
 	msg := err.Error()
 	switch {
-	case errors.Is(err, sonos.ErrInvalidArgument):
+	case errors.Is(err, sonos.ErrInvalidArgument), errors.Is(err, queue.ErrInvalidArgument), errors.Is(err, queue.ErrNotManaged), errors.Is(err, queue.ErrEmptyQueue):
 		status = http.StatusBadRequest
 	case errors.Is(err, sonos.ErrSpeakerNotFound), errors.Is(err, sonos.ErrStationNotFound):
 		status = http.StatusNotFound
