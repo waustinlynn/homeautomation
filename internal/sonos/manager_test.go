@@ -219,35 +219,6 @@ func (lan *fakeSonosLAN) handleSOAP(speakerID string, w http.ResponseWriter, r *
 		}
 		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "RemoveAllTracksFromQueue", "")
 
-	case strings.Contains(soapAction, "#RemoveTrackRangeFromQueue"):
-		var env struct {
-			Body struct {
-				Req struct {
-					StartingIndex  int `xml:"StartingIndex"`
-					NumberOfTracks int `xml:"NumberOfTracks"`
-				} `xml:"RemoveTrackRangeFromQueue"`
-			} `xml:"Body"`
-		}
-		_ = xml.Unmarshal(body, &env)
-		start := env.Body.Req.StartingIndex
-		count := env.Body.Req.NumberOfTracks
-		sp.actions = append(sp.actions, fmt.Sprintf("RemoveTrackRangeFromQueue:%d:%d", start, count))
-		if start >= 1 && count > 0 && start <= len(sp.queueItems) {
-			end := min(start-1+count, len(sp.queueItems))
-			kept := append(slices.Clone(sp.queueItems[:start-1]), sp.queueItems[end:]...)
-			for i := range kept {
-				kept[i].id = fmt.Sprintf("Q:0/%d", i+1)
-			}
-			sp.queueItems = kept
-			if sp.posTrack >= start && sp.posTrack <= end {
-				sp.playState = "STOPPED"
-				sp.posTrack = 0
-			} else if sp.posTrack > end {
-				sp.posTrack -= end - (start - 1)
-			}
-		}
-		writeSOAPResp(w, "urn:schemas-upnp-org:service:AVTransport:1", "RemoveTrackRangeFromQueue", "<NewUpdateID>1</NewUpdateID>")
-
 	case strings.Contains(soapAction, "#RemoveTrackFromQueue"):
 		var env struct {
 			Body struct {
@@ -849,7 +820,7 @@ func TestManager_CurrentTrackSeekAndQueueOperations(t *testing.T) {
 		t.Fatalf("RemoveQueueTrack failed: %v", err)
 	}
 
-	// Seed 3 tracks with track 2 playing; ClearQueue removes tracks 3 and 1 while preserving track 2.
+	// Seed 3 tracks with track 2 playing; ClearQueue removes track 3 only while preserving tracks 1 and 2.
 	lan.mu.Lock()
 	living.queueItems = []fakeBrowseItem{
 		{id: "Q:0/1", title: "Track One", uri: "x-sonos-spotify:spotify%3atrack%3aTR1?sid=12&flags=8232&sn=2"},
@@ -868,8 +839,8 @@ func TestManager_CurrentTrackSeekAndQueueOperations(t *testing.T) {
 	playStateAfterClear := living.playState
 	posTrackAfterClear := living.posTrack
 	lan.mu.Unlock()
-	if playStateAfterClear != "PLAYING" || posTrackAfterClear != 1 || len(keptItems) != 1 || keptItems[0].title != "Track Two" {
-		t.Fatalf("expected only Track Two playing at pos 1 after ClearQueue, got state=%q pos=%d items=%+v",
+	if playStateAfterClear != "PLAYING" || posTrackAfterClear != 2 || len(keptItems) != 2 || keptItems[0].title != "Track One" || keptItems[1].title != "Track Two" {
+		t.Fatalf("expected [Track One, Track Two] with Track Two playing at pos 2 after ClearQueue, got state=%q pos=%d items=%+v",
 			playStateAfterClear, posTrackAfterClear, keptItems)
 	}
 
@@ -894,8 +865,7 @@ func TestManager_CurrentTrackSeekAndQueueOperations(t *testing.T) {
 		"Seek:TRACK_NR:1",
 		"Play",
 		"RemoveTrackFromQueue:Q:0/1",
-		"RemoveTrackRangeFromQueue:3:1",
-		"RemoveTrackRangeFromQueue:1:1",
+		"RemoveTrackFromQueue:Q:0/3",
 		"Stop",
 		"RemoveAllTracksFromQueue",
 	}
@@ -1045,17 +1015,18 @@ func TestManager_ManagedQueueLifecycle(t *testing.T) {
 	if q.Items[0].SpotifyURI != "spotify:track:A2" {
 		t.Fatalf("expected A2 restored on previous, got %+v", q.Items[0])
 	}
-	// ClearQueue while A2 is playing keeps A2 playing and removes everything else.
+	// ClearQueue while A2 is playing at pos 2 keeps A2 playing (with lookback A1 at pos 1) and removes tracks after pos 2.
 	if err := mgr.ClearQueue(ctx, "RINCON_LIVING01400"); err != nil {
 		t.Fatalf("ClearQueue while playing failed: %v", err)
 	}
 	q, _ = mgr.GetQueue(ctx, "RINCON_LIVING01400")
 	lan.mu.Lock()
 	playState := living.playState
+	posTrack := living.posTrack
 	sonosQueueLen := len(living.queueItems)
 	lan.mu.Unlock()
-	if !q.Managed || q.Total != 1 || len(q.Items) != 1 || q.Items[0].SpotifyURI != "spotify:track:A2" || len(q.History) != 0 || playState != "PLAYING" || sonosQueueLen != 1 {
-		t.Fatalf("expected A2 kept playing after ClearQueue, got q=%+v state=%q sonosLen=%d", q, playState, sonosQueueLen)
+	if !q.Managed || q.Total != 1 || len(q.Items) != 1 || q.Items[0].SpotifyURI != "spotify:track:A2" || len(q.History) != 1 || playState != "PLAYING" || posTrack != 2 || sonosQueueLen != 2 {
+		t.Fatalf("expected A2 kept playing at pos 2 with 1 history track after ClearQueue, got q=%+v state=%q pos=%d sonosLen=%d", q, playState, posTrack, sonosQueueLen)
 	}
 
 	// Stopping playback then clearing empties and unmanages the queue.

@@ -1028,9 +1028,10 @@ func isPreservedPlaybackState(state string) bool {
 	}
 }
 
-// Clear removes all upcoming and historical tracks from targetID's queue.
+// Clear removes all upcoming tracks from targetID's queue.
 // When a managed queue track is actively playing, paused, or transitioning on the platform,
-// that track is preserved as Current while the remaining queue is cleared; otherwise the full queue is cleared and unmanaged.
+// that track and any preceding lookback/history tracks remain intact while UpNext is cleared;
+// otherwise the full queue is cleared and unmanaged.
 func (e *Engine) Clear(ctx context.Context, targetID string) error {
 	if e.adapter == nil {
 		return errors.New("queue platform adapter is nil")
@@ -1061,7 +1062,7 @@ func (e *Engine) Clear(ctx context.Context, targetID string) error {
 			keepPos = syncedPos
 		}
 		if obs.Active && isPreservedPlaybackState(obs.PlaybackState) && keepPos >= 1 {
-			if err := e.adapter.ClearQueueExcept(ctx, targetID, keepPos); err != nil {
+			if err := e.adapter.ClearQueueAfter(ctx, targetID, keepPos); err != nil {
 				return err
 			}
 
@@ -1076,8 +1077,7 @@ func (e *Engine) Clear(ctx context.Context, targetID string) error {
 					matched := false
 					for i := range st.upNext {
 						if st.upNext[i].URI == obs.TrackURI {
-							cur := st.upNext[i]
-							st.current = &cur
+							e.advanceLocked(st, i+1)
 							matched = true
 							break
 						}
@@ -1085,8 +1085,7 @@ func (e *Engine) Clear(ctx context.Context, targetID string) error {
 					if !matched {
 						for i := len(st.history) - 1; i >= 0; i-- {
 							if st.history[i].URI == obs.TrackURI {
-								cur := st.history[i]
-								st.current = &cur
+								e.stepBackLocked(st, len(st.history)-i)
 								matched = true
 								break
 							}
@@ -1099,8 +1098,7 @@ func (e *Engine) Clear(ctx context.Context, targetID string) error {
 				if st.managed {
 					st.upNext = nil
 					st.origUpNext = nil
-					st.history = nil
-					st.syncedPos = 1
+					st.syncedPos = keepPos
 					st.version++
 				}
 			}

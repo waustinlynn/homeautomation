@@ -3653,8 +3653,8 @@
     var pbUpper = (group.playback_state || "").toUpperCase();
     var isActivePlayback = pbUpper === "PLAYING" || pbUpper === "PAUSED_PLAYBACK" || pbUpper === "TRANSITIONING";
     var curPos = (queueData && queueData.current_position) || 0;
-    var hasOnlyCurrentTrack = isActivePlayback && curPos > 0 && qTotal <= 1 && qHistory.length === 0;
-    var canClearQueue = !isQueueEmpty && !hasOnlyCurrentTrack;
+    var hasNoRemainingTracks = isActivePlayback && curPos > 0 && qTotal <= curPos;
+    var canClearQueue = !isQueueEmpty && !hasNoRemainingTracks;
 
     var headerSig = [
       group.coordinator_id,

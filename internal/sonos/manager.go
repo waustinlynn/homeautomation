@@ -825,9 +825,9 @@ func isPreservedPlaybackState(state string) bool {
 	}
 }
 
-func (m *Manager) clearSonosQueueExcept(ctx context.Context, addr string, keepPos int) error {
-	if keepPos < 1 {
-		return fmt.Errorf("%w: keepPos must be >= 1", ErrInvalidArgument)
+func (m *Manager) clearSonosQueueAfter(ctx context.Context, addr string, afterPos int) error {
+	if afterPos < 1 {
+		return fmt.Errorf("%w: afterPos must be >= 1", ErrInvalidArgument)
 	}
 	_, returned, total, err := browseContentDirectory(ctx, m.client, addr, "Q:0", 0, 1)
 	if err != nil {
@@ -836,17 +836,13 @@ func (m *Manager) clearSonosQueueExcept(ctx context.Context, addr string, keepPo
 	if total < returned {
 		total = returned
 	}
-	if total <= 0 || keepPos > total {
+	if total <= afterPos {
 		return nil
 	}
-	// Remove tracks after keepPos first so indices <= keepPos do not shift.
-	if total > keepPos {
-		if err := removeTrackRangeFromQueue(ctx, m.client, addr, keepPos+1, total-keepPos); err != nil {
-			return err
-		}
-	}
-	if keepPos > 1 {
-		if err := removeTrackRangeFromQueue(ctx, m.client, addr, 1, keepPos-1); err != nil {
+	// Remove strictly after afterPos from back to front using RemoveTrackFromQueue
+	// so the playing track's index never shifts.
+	for pos := total; pos > afterPos; pos-- {
+		if err := removeTrackFromQueue(ctx, m.client, addr, fmt.Sprintf("Q:0/%d", pos)); err != nil {
 			return err
 		}
 	}
@@ -886,7 +882,7 @@ func (m *Manager) ClearQueue(ctx context.Context, speakerID string) error {
 			return err
 		}
 		if pos.Track >= 1 {
-			return m.clearSonosQueueExcept(ctx, addr, pos.Track)
+			return m.clearSonosQueueAfter(ctx, addr, pos.Track)
 		}
 	}
 
